@@ -471,7 +471,12 @@ export class MonitorRelay {
         if (msg) onControl(msg);
       }
     });
-    const socket = new MediaSocket(channel, (data) => receiver.receive(data), () => relay?.sendControl({ type: "key" }));
+    // When the socket opens, ask for a key frame and the camera state: the camera sent the
+    // state before this socket was open, and the server does not keep frames.
+    const socket = new MediaSocket(channel, (data) => receiver.receive(data), () => {
+      relay?.sendControl({ type: "key" });
+      relay?.sendControl({ type: "get-state" });
+    });
     const sender = new Sender(new FrameSealer(key, channel, sid, Direction.MonitorToCamera), socket);
     const video = new VideoPlayback(ready.video, () => relay?.sendControl({ type: "key" }));
     relay = new MonitorRelay(audio, sender, socket, video, ready);

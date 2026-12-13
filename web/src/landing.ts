@@ -36,11 +36,16 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
       h("span", { class: "choice-art" }, svg(role === "camera" ? icons.camera : icons.monitor)),
       h("span", { class: "choice-title" }, title),
       h("span", { class: "choice-text" }, text),
-      h("span", { class: "choice-go" }, "→"),
+      h("span", { class: "choice-go", "aria-hidden": "true" }, svg(icons.arrow)),
     );
 
-  const step = (n: number, icon: string, text: string) =>
-    h("li", { class: "step" }, h("span", { class: "step-icon" }, svg(icon), h("span", { class: "step-n" }, String(n))), h("span", {}, text));
+  const step = (n: number, icon: string, title: string, text: string) =>
+    h(
+      "li",
+      { class: "step" },
+      h("span", { class: "step-icon" }, svg(icon), h("span", { class: "step-n" }, String(n))),
+      h("span", { class: "step-body" }, h("strong", {}, title), h("span", {}, text)),
+    );
 
   const chip = (icon: string, text: string) => h("li", { class: "chip" }, svg(icon), text);
 
@@ -73,9 +78,9 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
         h(
           "ol",
           { class: "steps" },
-          step(1, icons.camera, t("Start the camera next to the baby")),
-          step(2, icons.scan, t("Scan its QR code with your phone")),
-          step(3, icons.check, t("Done. Next time it connects automatically")),
+          step(1, icons.camera, t("Camera"), t("Start Kameroun on the phone next to the baby.")),
+          step(2, icons.scan, t("Pairing"), t("Scan its QR code with the phone of the parent.")),
+          step(3, icons.check, t("Done"), t("Next time the phones connect automatically.")),
         ),
       ),
       h(

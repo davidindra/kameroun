@@ -4,7 +4,7 @@
  */
 import { t } from "./i18n";
 import { CameraRelay, type RelayRequest } from "./relay";
-import { bytes, duration, kbps, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
+import { batteryText, bytes, duration, kbps, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
 import { DEFAULT_QUALITY, isPreset, type QualityPreset } from "./quality";
 import { applyQuality, CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
@@ -37,6 +37,12 @@ const VIDEO = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { id
 // No noise suppression: it can remove quiet sounds of the baby. Echo cancellation is
 // necessary because the camera also plays the voice of the parent.
 const AUDIO = { echoCancellation: true, noiseSuppression: false, autoGainControl: true };
+
+/** The part of the Battery Status API that Kameroun uses (only Chromium browsers have it). */
+interface BatteryManagerLike extends EventTarget {
+  level: number;
+  charging: boolean;
+}
 
 type TorchCapabilities = MediaTrackCapabilities & { torch?: boolean };
 
@@ -72,10 +78,42 @@ export class CameraStation {
     await this.capture();
     await this.syncPairs();
     this.stopPairsWatch = onPairsChanged(() => void this.syncPairs());
+    await this.watchBattery();
+  }
+
+  private stopBatteryWatch: (() => void) | null = null;
+
+  /** Sends the battery level to the monitors, thus the parent sees when to charge the phone. */
+  private async watchBattery() {
+    const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryManagerLike> };
+    if (!nav.getBattery) return;
+    let battery: BatteryManagerLike;
+    try {
+      battery = await nav.getBattery();
+    } catch {
+      return;
+    }
+    const update = () => {
+      // Round to whole percent: small changes do not need a message.
+      const level = Math.round(battery.level * 100) / 100;
+      const prev = this.state.battery;
+      if (prev?.level === level && prev.charging === battery.charging) return;
+      this.state.battery = { level, charging: battery.charging };
+      this.broadcastState();
+    };
+    battery.addEventListener("levelchange", update);
+    battery.addEventListener("chargingchange", update);
+    this.stopBatteryWatch = () => {
+      battery.removeEventListener("levelchange", update);
+      battery.removeEventListener("chargingchange", update);
+    };
+    if (this.stopped) this.stopBatteryWatch();
+    else update();
   }
 
   stop() {
     this.stopped = true;
+    this.stopBatteryWatch?.();
     for (const [channel, s] of this.sessions) {
       void this.channels.get(channel)?.send("bye", { sid: s.sid });
       this.closeSession(channel);
@@ -258,6 +296,7 @@ export class CameraStation {
         [t("Camera"), video ? `${video.label || "?"}${vs?.facingMode ? ` (${vs.facingMode})` : ""}` : "—"],
         [t("Resolution"), vs?.width ? `${vs.width}x${vs.height}` : "—"],
         [t("Frame rate"), vs?.frameRate ? `${Math.round(vs.frameRate)} fps` : "—"],
+        [t("Battery"), batteryText(this.state.battery)],
         [t("Torch"), this.state.torchAvailable ? yesNo(!!this.state.torch) : t("not available")],
         [t("Microphone"), audio?.label || "—"],
         [t("Sample rate"), as?.sampleRate ? `${as.sampleRate} Hz` : "—"],
@@ -417,6 +456,7 @@ export class CameraStation {
   private control(s: Session, msg: ControlMessage) {
     if (msg.type === "torch") void this.setTorch(!!msg.on);
     else if (msg.type === "switch") void this.switchCamera();
+    else if (msg.type === "get-state") this.sendState(s);
     else if (msg.type === "quality" && isPreset(msg.preset)) {
       s.quality = msg.preset;
       if (s.pc) void applyQuality(s.pc, s.quality);
@@ -432,8 +472,8 @@ export class CameraStation {
   }
 
   private sendState(s: Session) {
-    const { torch, torchAvailable, canSwitch, audioBlocked } = this.state;
-    const msg: ControlMessage = { type: "state", state: { torch, torchAvailable, canSwitch, audioBlocked } };
+    const { torch, torchAvailable, canSwitch, audioBlocked, battery } = this.state;
+    const msg: ControlMessage = { type: "state", state: { torch, torchAvailable, canSwitch, audioBlocked, battery } };
     if (s.dc?.readyState === "open") s.dc.send(JSON.stringify(msg));
     for (const [channel, x] of this.sessions) if (x === s) this.relay.sendControl(channel, msg);
   }

@@ -135,6 +135,10 @@ try {
       .then(() => check(true, "the monitor shows 1080p (WebRTC)"))
       .catch(async () => check(false, `the monitor shows 1080p (WebRTC): ${await mon.page.$eval(".tile video", (v) => v.videoHeight)}`));
   }
+  await mon.page
+    .waitForSelector('[data-testid="battery"]:not([hidden])', { timeout: 5000 })
+    .then(async () => check(true, `the monitor shows the camera battery (${await mon.page.$eval('[data-testid="battery"]', (e) => e.textContent + ", " + e.dataset.level)})`))
+    .catch(() => check(false, "the monitor shows the camera battery"));
   await shot(mon.page, "04-monitor-live");
   await shot(cam.page, "05-camera-live");
 

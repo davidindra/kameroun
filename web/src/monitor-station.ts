@@ -5,7 +5,7 @@
 import { cleanName } from "./pairing";
 import { t } from "./i18n";
 import { MonitorRelay, relayRequest, type RelayReady } from "./relay";
-import { age, bytes, duration, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
+import { age, batteryText, bytes, duration, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
 import { DEFAULT_QUALITY, type QualityPreset } from "./quality";
 import { CandidateQueue, forceServer, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
@@ -435,6 +435,7 @@ export class MonitorStation {
           [t("Status"), v.status === "live" ? t("live") : v.status === "connecting" ? t("connecting") : t("offline")],
           [t("Signaling server"), signalingState()],
           [t("Camera at the server"), yesNo(c.presence > 0)],
+          [t("Battery of the camera"), batteryText(v.state.battery)],
           [t("Video quality"), qualityName(this.quality(c))],
           [t("Session"), c.sid || "—"],
           [t("Session length"), duration(c.helloAt)],

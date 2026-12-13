@@ -52,6 +52,8 @@ phones are in progress. Phase 2 (Android) has not started.
       signaling, WebRTC states, candidates, round-trip time, codecs, resolution, frame rate,
       bit rates, lost packets, media relay counters, capture settings; it updates each second,
       with the connection log), safety code, remove the pairing.
+- [x] Battery of the camera on the monitor (Battery Status API: only Chromium browsers, thus
+      not on iPhones), a warning at 15 % or less.
 - [x] Simple user interface: the video fills the page, round controls float on it and hide
       after 5 s. Monitor: sound, push to talk, rotate the video, quality (icon shows the
       preset), full screen, keep the screen on, "More" (cameras, add a camera, torch, switch

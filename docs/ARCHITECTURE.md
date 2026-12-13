@@ -105,8 +105,9 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
   clone of the microphone track on it with `replaceTrack()` and switches `enabled` on and off.
   Thus there is no new negotiation.
 - A negotiated data channel `control` (id 0) carries the state of the camera (torch, more
-  cameras, talk) and the commands of the monitor (torch, switch camera, talk). With the media
-  relay, the same messages go in control frames.
+  cameras, talk, battery) and the commands of the monitor (torch, switch camera, talk). With the media
+  relay, the same messages go in control frames. When its relay socket opens, the monitor
+  sends `get-state`, because the camera can send the state before that socket is open.
 - A session that works continues without the signaling server. Presence 0 only shows that the
   camera is offline when there is no working session.
 - The camera can have sessions with more monitors. A monitor can show more cameras.

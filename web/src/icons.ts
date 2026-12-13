@@ -27,6 +27,7 @@ export const icons = {
   check: icon('<path d="M5 12l5 5 9-10"/>'),
   home: icon('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
   pencil: icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  arrow: icon('<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>'),
   headphones: icon('<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/>'),
 };
 
@@ -35,4 +36,11 @@ export function barsIcon(level: number): string {
   const bar = (i: number, x: number, y: number) =>
     `<rect x="${x}" y="${y}" width="4" height="${20 - y}" rx="1" fill="currentColor" stroke="none" opacity="${i <= level ? 1 : 0.3}"/>`;
   return icon(bar(1, 3, 14) + bar(2, 10, 9) + bar(3, 17, 4));
+}
+
+/** A battery with a fill for the level (0 to 1), and a flash when it charges. */
+export function batteryIcon(level: number, charging: boolean): string {
+  const w = Math.max(1.5, Math.round(14 * Math.min(1, Math.max(0, level)) * 10) / 10);
+  const flash = charging ? '<path d="M11.5 8.5 9 12.5h3l-1.5 3" stroke="#10141f" stroke-width="1.6" fill="none"/>' : "";
+  return icon(`<rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10.5v3"/><rect x="4" y="9" width="${w}" height="6" rx="0.8" fill="currentColor" stroke="none"/>${flash}`);
 }

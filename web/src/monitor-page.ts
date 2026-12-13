@@ -3,7 +3,7 @@
  * and hide after a few seconds. The "More" menu has the list of the cameras and the rest.
  */
 import { t } from "./i18n";
-import { barsIcon, icons } from "./icons";
+import { barsIcon, batteryIcon, icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, type QualityPreset } from "./quality";
 import { getSettings, updateSettings, type Pair } from "./store";
@@ -56,7 +56,9 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const name = h("div", { class: "hud-name" });
   const path = h("span", { class: "path" });
   const meter = h("div", { class: "meter-bar" });
+  const battery = h("span", { class: "battery", "data-testid": "battery", hidden: true });
   const notice = h("div", { class: "hud-notice", hidden: true });
+  const lowBattery = h("div", { class: "low-battery", hidden: true }, svg(batteryIcon(0.1, false)), t("The camera battery is almost empty. Connect a charger."));
   const talkPill = h("div", { class: "talk-pill", hidden: true }, svg(icons.mic), t("Talking…"));
   const unmute = h("button", { class: "unmute", "data-testid": "unmute" }, svg(icons.speaker), t("Turn on the sound"));
 
@@ -86,10 +88,10 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const hudTop = h(
     "div",
     { class: "hud hud-top" },
-    h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, name, serverDot(ctx)), h("div", { class: "hud-sub" }, svg(icons.lock), path), h("div", { class: "meter" }, meter)),
+    h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, name, battery, serverDot(ctx)), h("div", { class: "hud-sub" }, svg(icons.lock), path), h("div", { class: "meter" }, meter)),
   );
   const bar = h("div", { class: "hud hud-bar" }, soundBtn, talkBtn, rotateBtn, qualityBtn, fullBtn, screenBtn, moreBtn);
-  const stage = h("main", { class: "stage tile" }, media, status, notice, talkPill, unmute, hudTop, bar, empty);
+  const stage = h("main", { class: "stage tile" }, media, status, notice, lowBattery, talkPill, unmute, hudTop, bar, empty);
   root.append(stage);
   autoHide(ctx, stage, () => menuOpen() || talking() || stage.dataset.status !== "live" || !unmute.hidden);
 
@@ -331,6 +333,17 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
       view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : audioOnly ? t("Sound only") : "";
     retryBtn.hidden = view.status !== "offline";
     status.hidden = view.status === "live" && !audioOnly;
+
+    const b = view.status === "live" ? view.state.battery : undefined;
+    battery.hidden = !b;
+    if (b) {
+      const pct = Math.round(b.level * 100);
+      battery.replaceChildren(svg(batteryIcon(b.level, b.charging)), `${pct} %`);
+      battery.dataset.level = b.charging ? "charging" : pct <= 15 ? "critical" : pct <= 30 ? "low" : "ok";
+      battery.title = b.charging ? t("Battery of the camera: {0} %, charging", pct) : t("Battery of the camera: {0} %", pct);
+    }
+    // A camera with an almost empty battery stops soon: tell the parent also when the controls hide.
+    lowBattery.hidden = !(b && !b.charging && b.level <= 0.15);
 
     soundBtn.replaceChildren(svg(muted ? icons.muted : icons.speaker));
     soundBtn.classList.toggle("off", muted);

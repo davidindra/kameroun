@@ -45,6 +45,8 @@ export interface CameraState {
   talking?: boolean;
   /** The camera device cannot play the sound of the parent before a tap on its screen. */
   audioBlocked?: boolean;
+  /** The battery of the camera device, if the browser tells it (not Safari and Firefox). */
+  battery?: { level: number; charging: boolean };
 }
 
 export type ControlMessage =
@@ -54,6 +56,8 @@ export type ControlMessage =
   | { type: "talk"; on: boolean }
   /** The monitor lost relay frames and needs a key frame. */
   | { type: "key" }
+  /** The monitor asks for the camera state (the relay socket of the monitor is open now). */
+  | { type: "get-state" }
   /** The monitor selected a different video quality (see quality.ts). */
   | { type: "quality"; preset: QualityPreset };
 

@@ -163,3 +163,8 @@ export function techDialog(title: string, load: (rates: Rates) => Promise<Sectio
 export function qualityName(preset: QualityPreset): string {
   return preset === "high" ? t("High") : preset === "normal" ? t("Normal") : preset === "saver" ? t("Saver") : t("Sound only");
 }
+
+export function batteryText(b: { level: number; charging: boolean } | undefined): string {
+  if (!b) return t("not known");
+  return `${Math.round(b.level * 100)} %${b.charging ? `, ${t("charging")}` : ""}`;
+}
