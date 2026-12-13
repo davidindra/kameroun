@@ -16,31 +16,6 @@ export interface PageContext {
   cleanup(fn: () => void): void;
 }
 
-/** The top bar of a page, with a back button and the connection state of the server. */
-export function topBar(title: string, ctx: PageContext, extra?: Node): HTMLElement {
-  const dot = h("span", { class: "server-dot" });
-  const update = () => {
-    dot.dataset.state = signaling.state;
-    dot.title =
-      signaling.state === "open"
-        ? t("Connected to the server")
-        : signaling.state === "connecting"
-          ? t("Connecting to the server…")
-          : t("No connection to the server");
-  };
-  update();
-  ctx.cleanup(signaling.onState(update));
-  ctx.cleanup(signaling.hold());
-  return h(
-    "header",
-    { class: "topbar" },
-    h("button", { class: "icon-btn", "aria-label": t("Back"), onclick: () => ctx.navigate("/") }, svg(icons.back)),
-    h("h1", {}, title),
-    extra ?? null,
-    dot,
-  );
-}
-
 /** Shows a modal dialog. Returns a function that closes it. */
 export function dialog(content: Node, onClose?: () => void): () => void {
   const close = () => {
@@ -197,12 +172,16 @@ export function pairedDialog(pair: Pair, then?: () => void) {
   );
 }
 
-/** Keeps the screen on while the page is open. The browser releases the lock when the page is hidden. */
-export function keepScreenOn(ctx: PageContext): { active(): boolean } {
+/**
+ * Keeps the screen on while the page is open and the lock is enabled. The browser releases
+ * the lock when the page is hidden, thus the lock is requested again when it is visible.
+ */
+export function keepScreenOn(ctx: PageContext, enabled = true): { active(): boolean; set(on: boolean): void; enabled(): boolean } {
   let lock: WakeLockSentinel | null = null;
   let stopped = false;
+  let on = enabled;
   const request = async () => {
-    if (stopped || document.visibilityState !== "visible" || !("wakeLock" in navigator)) return;
+    if (stopped || !on || lock || document.visibilityState !== "visible" || !("wakeLock" in navigator)) return;
     try {
       lock = await navigator.wakeLock.request("screen");
       lock.addEventListener("release", () => (lock = null));
@@ -218,7 +197,15 @@ export function keepScreenOn(ctx: PageContext): { active(): boolean } {
     document.removeEventListener("visibilitychange", onVisible);
     void lock?.release();
   });
-  return { active: () => lock !== null };
+  return {
+    active: () => lock !== null,
+    enabled: () => on,
+    set(value: boolean) {
+      on = value;
+      if (on) void request();
+      else void lock?.release().catch(() => {});
+    },
+  };
 }
 
 export function defaultName(role: Role): string {
@@ -233,22 +220,33 @@ export function defaultName(role: Role): string {
 export interface MenuItem {
   label: string;
   icon?: string;
+  /** A second line with less important text. */
+  hint?: string;
   danger?: boolean;
+  checked?: boolean;
+  /** A status dot in front of the label. */
+  dot?: "live" | "online" | "off";
   testid?: string;
   action(): void;
 }
 
-/** Shows a small menu below a button. A click outside or Escape closes it. */
-export function popupMenu(anchor: HTMLElement, items: MenuItem[]) {
+/** A menu entry: an item, a heading or a separator ("-"). */
+export type MenuEntry = MenuItem | { heading: string } | "-";
+
+/** Shows a small menu next to a button. A click outside or Escape closes it. */
+export function popupMenu(anchor: HTMLElement, entries: MenuEntry[]) {
   document.querySelectorAll(".popup-menu").forEach((m) => m.remove());
   const menu = h(
     "div",
     { class: "popup-menu", role: "menu" },
-    ...items.map((item) =>
-      h(
+    ...entries.map((entry) => {
+      if (entry === "-") return h("hr", { class: "menu-sep" });
+      if ("heading" in entry) return h("div", { class: "menu-heading" }, entry.heading);
+      const item = entry;
+      return h(
         "button",
         {
-          class: `menu-item ${item.danger ? "danger" : ""}`,
+          class: `menu-item ${item.danger ? "danger" : ""} ${item.checked ? "checked" : ""}`,
           role: "menuitem",
           "data-testid": item.testid,
           onclick: () => {
@@ -256,13 +254,15 @@ export function popupMenu(anchor: HTMLElement, items: MenuItem[]) {
             item.action();
           },
         },
-        item.icon ? svg(item.icon) : null,
-        item.label,
-      ),
-    ),
+        item.dot ? h("span", { class: `dot ${item.dot}` }) : item.icon ? svg(item.icon) : h("span", { class: "icon" }),
+        h("span", { class: "menu-label" }, item.label, item.hint ? h("span", { class: "menu-hint" }, item.hint) : null),
+        item.checked ? svg(icons.check) : null,
+      );
+    }),
   );
   const close = () => {
     menu.remove();
+    anchor.classList.remove("open");
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("keydown", onKey);
   };
@@ -271,14 +271,107 @@ export function popupMenu(anchor: HTMLElement, items: MenuItem[]) {
   };
   const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
   document.body.append(menu);
-  // Put the menu below the button, inside the window.
+  anchor.classList.add("open");
+  // Put the menu below the button, or above it if there is no space below.
   const r = anchor.getBoundingClientRect();
   const w = menu.offsetWidth;
   const hgt = menu.offsetHeight;
-  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
-  menu.style.top = `${r.bottom + 4 + hgt > window.innerHeight ? Math.max(8, r.top - hgt - 4) : r.bottom + 4}px`;
-  setTimeout(() => {
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", onKey);
+  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  menu.style.top = `${r.bottom + 4 + hgt > window.innerHeight ? Math.max(8, r.top - hgt - 6) : r.bottom + 4}px`;
+  document.addEventListener("keydown", onKey);
+  // Later: the pointer event that opened the menu must not close it.
+  setTimeout(() => document.addEventListener("pointerdown", outside, true));
+}
+
+export function menuOpen(): boolean {
+  return document.querySelector(".popup-menu") !== null;
+}
+
+/** A round button on the video, with an icon and a label for screen readers. */
+export function hudButton(label: string, icon: string, attrs: Record<string, unknown> = {}): HTMLButtonElement {
+  return h("button", { class: "hud-btn", "aria-label": label, title: label, ...attrs }, svg(icon)) as HTMLButtonElement;
+}
+
+/** The connection state of the signaling server, as a small dot. */
+export function serverDot(ctx: PageContext): HTMLElement {
+  const dot = h("span", { class: "server-dot" });
+  const update = () => {
+    dot.dataset.state = signaling.state;
+    dot.title =
+      signaling.state === "open"
+        ? t("Connected to the server")
+        : signaling.state === "connecting"
+          ? t("Connecting to the server…")
+          : t("No connection to the server");
+  };
+  update();
+  ctx.cleanup(signaling.onState(update));
+  ctx.cleanup(signaling.hold());
+  return dot;
+}
+
+/** Full screen for the whole page. Returns null if the browser cannot do it (iPhone). */
+export function fullscreenButton(ctx: PageContext): HTMLButtonElement | null {
+  if (!document.fullscreenEnabled) return null;
+  const btn = hudButton(t("Full screen"), icons.fullscreen);
+  const update = () => btn.replaceChildren(svg(document.fullscreenElement ? icons.exitFullscreen : icons.fullscreen));
+  btn.onclick = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void document.documentElement.requestFullscreen().catch(() => {});
+  };
+  document.addEventListener("fullscreenchange", update);
+  ctx.cleanup(() => {
+    document.removeEventListener("fullscreenchange", update);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
   });
+  return btn;
+}
+
+/**
+ * Hides the controls on the video after a time without user input. When the controls are
+ * hidden, the first tap only shows them: thus a tap on the dark screen does not operate a
+ * button that the user cannot see.
+ */
+export function autoHide(ctx: PageContext, stage: HTMLElement, keep: () => boolean, ms = 5000): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let swallow = false;
+  const show = () => {
+    stage.classList.remove("idle");
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(hide, ms);
+  };
+  const hide = () => {
+    if (keep()) return show();
+    stage.classList.add("idle");
+  };
+  stage.addEventListener(
+    "pointerdown",
+    (e) => {
+      swallow = stage.classList.contains("idle") && !!(e.target as Element).closest(".hud");
+      if (swallow) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      show();
+    },
+    true,
+  );
+  stage.addEventListener(
+    "click",
+    (e) => {
+      if (!swallow) return;
+      swallow = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
+  stage.addEventListener("pointermove", (e) => e.pointerType === "mouse" && show());
+  document.addEventListener("keydown", show);
+  show();
+  ctx.cleanup(() => {
+    if (timer) clearTimeout(timer);
+    document.removeEventListener("keydown", show);
+  });
+  return show;
 }

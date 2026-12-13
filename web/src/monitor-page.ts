@@ -1,25 +1,22 @@
-/** The monitor page: shows the paired cameras. */
+/**
+ * The monitor page: the video of one camera fills the page. The controls float on the video
+ * and hide after a few seconds. The "More" menu has the list of the cameras and the rest.
+ */
 import { t } from "./i18n";
-import { icons } from "./icons";
+import { barsIcon, icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
-import { updateSettings, type Pair } from "./store";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, type QualityPreset } from "./quality";
+import { getSettings, updateSettings, type Pair } from "./store";
 import { techDialog } from "./tech";
-import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, popupMenu, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
+import {
+  autoHide, confirmDialog, defaultName, dialog, fullscreenButton, hudButton, keepScreenOn, menuOpen, pairedDialog, popupMenu,
+  qrPanel, safetyCodeBlock, scanDialog, serverDot, type MenuEntry, type PageContext,
+} from "./ui";
 import { h, svg } from "./util";
 
-interface Tile {
-  el: HTMLElement;
+/** The media and the sound of one camera. The monitor keeps the sound of all cameras. */
+interface Feed {
   video: HTMLVideoElement;
-  status: HTMLElement;
-  name: HTMLElement;
-  path: HTMLElement;
-  meter: HTMLElement;
-  soundBtn: HTMLButtonElement;
-  unmuteOverlay: HTMLButtonElement;
-  talkBtn: HTMLButtonElement;
-  tools: HTMLElement;
-  videoBox: HTMLElement;
   stream: MediaStream | null;
   tracks: number;
   analyser: AnalyserNode;
@@ -30,23 +27,77 @@ interface Tile {
   relayCanvas: HTMLCanvasElement | null;
 }
 
+const QUALITY_ICON: Record<QualityPreset, string> = {
+  high: barsIcon(3),
+  normal: barsIcon(2),
+  saver: barsIcon(1),
+  audio: icons.headphones,
+};
+
 export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const settings = await updateSettings({ lastMode: "monitor" });
   const monitorName = settings.monitorName || defaultName("monitor");
   if (!settings.monitorName) await updateSettings({ monitorName });
-
-  const grid = h("div", { class: "grid" });
-  const empty = h("div", { class: "empty", hidden: true });
-  const footer = h("div", { class: "monitor-foot" });
-  const tiles = new Map<string, Tile>();
-  let muted = true;
-  let screenLock: { active(): boolean } | null = null;
+  let activeChannel = settings.activeCamera ?? "";
 
   const station = new MonitorStation(() => render());
   ctx.cleanup(() => station.stop());
   const audioCtx = station.audioCtx;
+  const feeds = new Map<string, Feed>();
+  let muted = true;
+  const screen = keepScreenOn(ctx, (await getSettings()).keepScreenOn ?? false);
 
-  const onPaired = (pair: Pair) => pairedDialog(pair);
+  // ---- elements ----
+  const media = h("div", { class: "media" });
+  const status = h("div", { class: "tile-status" });
+  const statusText = h("p", {});
+  const retryBtn = h("button", { class: "btn small" }, t("Try again"));
+  status.append(statusText, retryBtn);
+  const name = h("div", { class: "hud-name" });
+  const path = h("span", { class: "path" });
+  const meter = h("div", { class: "meter-bar" });
+  const notice = h("div", { class: "hud-notice", hidden: true });
+  const talkPill = h("div", { class: "talk-pill", hidden: true }, svg(icons.mic), t("Talking…"));
+  const unmute = h("button", { class: "unmute", "data-testid": "unmute" }, svg(icons.speaker), t("Turn on the sound"));
+
+  const soundBtn = hudButton(t("Sound"), icons.muted);
+  const talkBtn = hudButton(t("Hold to talk"), icons.mic, { "data-testid": "talk", class: "hud-btn talk" });
+  const rotateBtn = hudButton(t("Rotate the video"), icons.rotate, { "data-testid": "rotate" });
+  const qualityBtn = hudButton(t("Video quality"), barsIcon(2), { "data-testid": "quality" });
+  const fullBtn = fullscreenButton(ctx);
+  const screenBtn = hudButton(t("Keep the screen on"), icons.screenOn, { "data-testid": "screen-on" });
+  const moreBtn = hudButton(t("More"), icons.more, { "data-testid": "more" });
+
+  const empty = h(
+    "div",
+    { class: "empty", hidden: true },
+    h("h2", {}, t("No camera yet")),
+    h("p", {}, t("On the phone next to the baby, open Kameroun and select \"Make this device a Kameroun\". Then scan its QR code with this device.")),
+    h("p", { class: "muted small" }, t("Does this device have no camera, for example a computer? Show a QR code here and scan it with the camera phone.")),
+    h(
+      "div",
+      { class: "stack" },
+      h("button", { class: "btn primary", onclick: () => scanCamera(), "data-testid": "scan-camera" }, svg(icons.scan), t("Scan the QR code of the camera")),
+      h("button", { class: "btn", onclick: () => showQr(), "data-testid": "show-qr" }, svg(icons.qr), t("Show a QR code for the camera")),
+      h("button", { class: "btn link", onclick: () => ctx.navigate("/") }, svg(icons.home), t("Start page")),
+    ),
+  );
+
+  const hudTop = h(
+    "div",
+    { class: "hud hud-top" },
+    h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, name, serverDot(ctx)), h("div", { class: "hud-sub" }, svg(icons.lock), path), h("div", { class: "meter" }, meter)),
+  );
+  const bar = h("div", { class: "hud hud-bar" }, soundBtn, talkBtn, rotateBtn, qualityBtn, fullBtn, screenBtn, moreBtn);
+  const stage = h("main", { class: "stage tile" }, media, status, notice, talkPill, unmute, hudTop, bar, empty);
+  root.append(stage);
+  autoHide(ctx, stage, () => menuOpen() || talking() || stage.dataset.status !== "live" || !unmute.hidden);
+
+  // ---- actions ----
+  const onPaired = (pair: Pair) => {
+    void select(pair.channel);
+    pairedDialog(pair);
+  };
   const scanCamera = () => scanDialog("camera", monitorName, onPaired);
   const showQr = () => {
     const panel = qrPanel("monitor", () => monitorName, (pair) => {
@@ -55,288 +106,262 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     });
     const close = dialog(h("div", { class: "stack" }, h("h2", {}, t("Pair with a camera")), panel.el), () => panel.stop());
   };
-  const addButtons = () => [
-    h("button", { class: "btn primary", onclick: scanCamera, "data-testid": "scan-camera" }, svg(icons.scan), t("Scan the QR code of the camera")),
-    h("button", { class: "btn", onclick: showQr, "data-testid": "show-qr" }, svg(icons.qr), t("Show a QR code for the camera")),
-  ];
+  const addDialog = () => {
+    const close = dialog(
+      h(
+        "div",
+        { class: "stack" },
+        h("h2", {}, t("Add a camera")),
+        h("button", { class: "btn primary", onclick: () => { close(); scanCamera(); } }, svg(icons.scan), t("Scan the QR code of the camera")),
+        h("button", { class: "btn", onclick: () => { close(); showQr(); } }, svg(icons.qr), t("Show a QR code for the camera")),
+      ),
+    );
+  };
 
-  empty.append(
-    h("h2", {}, t("No camera yet")),
-    h("p", {}, t("On the phone next to the baby, open Kameroun and select \"Make this device a Kameroun\". Then scan its QR code with this device.")),
-    h("p", { class: "muted small" }, t("Does this device have no camera, for example a computer? Show a QR code here and scan it with the camera phone.")),
-    h("div", { class: "stack" }, ...addButtons()),
-  );
+  const current = (): CameraView | undefined => {
+    const views = station.cameras();
+    return views.find((v) => v.pair.channel === activeChannel) ?? views[0];
+  };
+  const talking = () => current()?.talking ?? false;
 
-  const keepOn = h("input", { type: "checkbox" });
-  keepOn.addEventListener("change", () => {
-    // A keepScreenOn() object lives until the page closes; the checkbox only adds one.
-    if (keepOn.checked && !screenLock) screenLock = keepScreenOn(ctx);
-  });
+  async function select(channel: string) {
+    activeChannel = channel;
+    await updateSettings({ activeCamera: channel });
+    render();
+  }
 
   /** Turns the sound on or off for all cameras. The first tap also allows the audio context. */
   const setMuted = (m: boolean) => {
     muted = m;
     if (!m) void audioCtx.resume().catch(() => {});
-    for (const tile of tiles.values()) {
-      tile.video.muted = muted;
-      if (!muted) void tile.video.play().catch(() => {});
+    for (const f of feeds.values()) {
+      f.video.muted = muted;
+      if (!muted) void f.video.play().catch(() => {});
     }
     render();
   };
+  soundBtn.onclick = () => setMuted(!muted);
+  unmute.onclick = () => setMuted(false);
+  retryBtn.onclick = () => {
+    const v = current();
+    if (v) station.retry(v.pair.channel);
+  };
 
-  root.append(
-    topBar(t("Monitor"), ctx),
-    h("main", { class: "page monitor-page" }, empty, grid, footer),
-  );
+  // Push to talk: the microphone sends only while the button is pressed.
+  const talk = (on: boolean) => (e: Event) => {
+    e.preventDefault();
+    const v = current();
+    if (!v || (on && v.status !== "live")) return;
+    void station.talk(v.pair.channel, on).catch((err) => {
+      if ((err as Error).name === "NotAllowedError") alert(t("Kameroun cannot use the microphone. Allow it in the browser settings."));
+    });
+  };
+  talkBtn.addEventListener("pointerdown", talk(true));
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) talkBtn.addEventListener(ev, talk(false));
+  talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
 
-  function makeTile(view: CameraView): Tile {
-    const channel = view.pair.channel;
-    const video = h("video", { autoplay: true, playsinline: true, muted: true });
+  rotateBtn.onclick = () => {
+    const v = current();
+    if (v) void station.setRotation(v.pair.channel, ((v.pair.rotation ?? 0) + 90) % 360);
+  };
+
+  screenBtn.onclick = async () => {
+    const on = !screen.enabled();
+    screen.set(on);
+    await updateSettings({ keepScreenOn: on });
+    render();
+  };
+
+  qualityBtn.onclick = () => {
+    const v = current();
+    if (!v) return;
+    const now = v.pair.quality ?? DEFAULT_QUALITY;
+    const text: Record<QualityPreset, [string, string]> = {
+      high: [t("High"), t("1080p, 30 fps")],
+      normal: [t("Normal"), t("1080p, 20 fps")],
+      saver: [t("Saver"), t("1080p, 8 fps")],
+      audio: [t("Sound only"), t("no video")],
+    };
+    popupMenu(qualityBtn, [
+      { heading: t("Video quality") },
+      ...QUALITY_PRESETS.map((preset) => ({
+        label: text[preset][0],
+        hint: text[preset][1],
+        icon: QUALITY_ICON[preset],
+        checked: preset === now,
+        testid: `quality-${preset}`,
+        action: () => void station.setQuality(v.pair.channel, preset),
+      })),
+    ]);
+  };
+
+  moreBtn.onclick = () => {
+    const views = station.cameras();
+    const v = current();
+    const entries: MenuEntry[] = [{ heading: t("Cameras") }];
+    for (const cam of views) {
+      entries.push({
+        label: cam.pair.peerName || t("Camera"),
+        hint: cam.status === "live" ? (cam.path === "server" ? t("Live, through the server") : t("Live, direct")) : cam.status === "connecting" ? t("Connecting…") : t("Offline"),
+        dot: cam.status === "live" ? "live" : cam.status === "connecting" ? "online" : "off",
+        checked: cam === v && views.length > 1,
+        action: () => void select(cam.pair.channel),
+      });
+    }
+    entries.push({ label: t("Add a camera"), icon: icons.plus, testid: "add-camera", action: addDialog });
+    if (v) {
+      const camName = v.pair.peerName || t("Camera");
+      entries.push("-", { heading: camName });
+      if (v.status === "live" && v.state.torchAvailable)
+        entries.push({ label: t("Torch"), icon: icons.torch, checked: !!v.state.torch, action: () => station.setTorch(v.pair.channel, !v.state.torch) });
+      if (v.status === "live" && v.state.canSwitch)
+        entries.push({ label: t("Switch camera"), icon: icons.switch, action: () => station.switchCamera(v.pair.channel) });
+      entries.push(
+        {
+          label: t("Technical information"),
+          icon: icons.info,
+          testid: "tech-info",
+          action: () => techDialog(camName, (rates) => station.techInfo(v.pair.channel, rates), () => station.connectionLog(v.pair.channel)),
+        },
+        { label: t("Safety code"), icon: icons.lock, action: () => dialog(h("div", { class: "stack" }, h("h2", {}, camName), safetyCodeBlock(v.pair))) },
+        {
+          label: t("Remove the pairing"),
+          icon: icons.trash,
+          danger: true,
+          testid: "unpair",
+          action: async () => {
+            if (await confirmDialog(t("Remove the pairing with {0}? You will need a new QR code to connect again.", camName), t("Remove")))
+              await station.unpair(v.pair.channel);
+          },
+        },
+      );
+    }
+    entries.push("-", { label: t("Start page"), icon: icons.home, action: () => ctx.navigate("/") });
+    popupMenu(moreBtn, entries);
+  };
+
+  // ---- media ----
+  function feedFor(view: CameraView): Feed {
+    let f = feeds.get(view.pair.channel);
+    if (f) return f;
     const analyser = audioCtx.createAnalyser();
     analyser.fftSize = 512;
     const gain = audioCtx.createGain();
     gain.gain.value = 0;
     gain.connect(audioCtx.destination);
-    const tile: Tile = {
-      el: h("article", { class: "tile" }),
-      video,
-      status: h("div", { class: "tile-status" }),
-      name: h("div", { class: "tile-name" }),
-      path: h("span", { class: "path" }),
-      meter: h("div", { class: "meter-bar" }),
-      soundBtn: h("button", { class: "icon-btn", "aria-label": t("Sound") }),
-      unmuteOverlay: h("button", { class: "unmute", "data-testid": "unmute" }, svg(icons.speaker), t("Turn on the sound")),
-      talkBtn: h("button", { class: "btn talk", "data-testid": "talk" }, svg(icons.mic), t("Hold to talk")),
-      tools: h("div", { class: "tile-tools" }),
-      videoBox: h("div", { class: "tile-video" }),
-      stream: null,
-      tracks: 0,
-      analyser,
-      gain,
-      source: null,
-      relayAudio: null,
-      relayCanvas: null,
-    };
-    tile.soundBtn.onclick = () => setMuted(!muted);
-    tile.unmuteOverlay.onclick = () => setMuted(false);
-
-    // Push to talk: the microphone sends only while the button is pressed.
-    const talk = (on: boolean) => (e: Event) => {
-      e.preventDefault();
-      void station.talk(channel, on).catch((err) => {
-        if ((err as Error).name === "NotAllowedError") alert(t("Kameroun cannot use the microphone. Allow it in the browser settings."));
-      });
-    };
-    tile.talkBtn.addEventListener("pointerdown", talk(true));
-    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) tile.talkBtn.addEventListener(ev, talk(false));
-    tile.talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-
-    const fullBtn = h("button", { class: "icon-btn", "aria-label": t("Full screen"), onclick: () => void tile.el.requestFullscreen?.().catch(() => {}) }, svg(icons.fullscreen));
-    const moreBtn: HTMLButtonElement = h("button", { class: "icon-btn", "aria-label": t("More"), "data-testid": "more", onclick: () => cameraMenu(moreBtn, view.pair.channel) }, svg(icons.more));
-
-    tile.videoBox.append(video, tile.status, tile.unmuteOverlay);
-    tile.el.append(
-      tile.videoBox,
-      h(
-        "div",
-        { class: "tile-bar" },
-        h("div", { class: "tile-title" }, tile.name, h("span", { class: "muted small" }, svg(icons.lock), tile.path)),
-        h("div", { class: "meter" }, tile.meter),
-        tile.soundBtn,
-        fullBtn,
-        moreBtn,
-      ),
-      h("div", { class: "tile-actions" }, tile.talkBtn, tile.tools),
-    );
-    return tile;
+    f = { video: h("video", { autoplay: true, playsinline: true, muted: true }), stream: null, tracks: 0, analyser, gain, source: null, relayAudio: null, relayCanvas: null };
+    feeds.set(view.pair.channel, f);
+    return f;
   }
 
-  /** Connects the WebRTC sound to the meter. The video element plays it. */
-  function attachMeter(tile: Tile) {
-    tile.source?.disconnect();
-    tile.source = null;
-    const track = tile.stream?.getAudioTracks()[0];
-    if (!track || !tile.stream) return;
-    tile.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
-    tile.source.connect(tile.analyser);
+  function updateFeed(f: Feed, view: CameraView) {
+    const tracks = view.stream?.getTracks().length ?? 0;
+    if (view.stream !== f.stream || tracks !== f.tracks) {
+      f.stream = view.stream;
+      f.tracks = tracks;
+      f.video.srcObject = view.stream;
+      f.video.muted = muted;
+      if (view.stream) {
+        f.video.play().catch(() => {
+          // The browser blocks the sound before a tap. Play the video without sound.
+          f.video.muted = true;
+          muted = true;
+          void f.video.play().catch(() => {});
+          render();
+        });
+      }
+      // The WebRTC sound goes to the meter. The video element plays it.
+      f.source?.disconnect();
+      f.source = null;
+      const track = view.stream?.getAudioTracks()[0];
+      if (track) {
+        f.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
+        f.source.connect(f.analyser);
+      }
+    }
+    if (view.relayCanvas !== f.relayCanvas) {
+      f.relayCanvas?.remove();
+      f.relayCanvas = view.relayCanvas;
+    }
+    if (view.relayAudio !== f.relayAudio) {
+      f.relayAudio?.disconnect();
+      f.relayAudio = view.relayAudio;
+      f.relayAudio?.connect(f.analyser);
+      f.relayAudio?.connect(f.gain);
+    }
+    // No sound from the camera while the parent talks: else the parent hears an echo.
+    f.gain.gain.value = muted || view.talking ? 0 : 1;
+    f.video.muted = muted || view.talking;
   }
 
   function render() {
     const views = station.cameras();
-    empty.hidden = views.length > 0;
     const present = new Set(views.map((v) => v.pair.channel));
-    for (const [channel, tile] of tiles) {
+    for (const [channel, f] of feeds) {
       if (!present.has(channel)) {
-        tile.gain.disconnect();
-        tile.el.remove();
-        tiles.delete(channel);
+        f.gain.disconnect();
+        f.source?.disconnect();
+        f.video.srcObject = null;
+        feeds.delete(channel);
       }
     }
-    for (const view of views) {
-      let tile = tiles.get(view.pair.channel);
-      if (!tile) {
-        tile = makeTile(view);
-        tiles.set(view.pair.channel, tile);
-        grid.append(tile.el);
-      }
-      updateTile(tile, view);
-    }
-    footer.replaceChildren(
-      ...(views.length
-        ? [
-            h("button", { class: "btn small", onclick: scanCamera }, svg(icons.plus), t("Add a camera")),
-            h("label", { class: "check" }, keepOn, t("Keep the screen on")),
-          ]
-        : []),
-    );
-  }
+    views.forEach((v) => updateFeed(feedFor(v), v));
 
-  function updateTile(tile: Tile, view: CameraView) {
-    tile.el.dataset.status = view.status;
-    tile.name.textContent = view.pair.peerName || t("Camera");
-    tile.path.textContent = view.status === "live" ? (view.path === "server" ? t("Encrypted, through the server") : t("Encrypted, direct")) : t("Encrypted");
-    tile.status.textContent = view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : "";
+    const view = current();
+    empty.hidden = !!view;
+    stage.classList.toggle("no-camera", !view);
+    if (!view) {
+      media.replaceChildren();
+      stage.dataset.status = "none";
+      return;
+    }
+    const f = feedFor(view);
+    // The relay canvas replaces the video element when the media goes through the server.
+    const el = view.path === "server" && f.relayCanvas ? f.relayCanvas : f.video;
+    if (media.firstChild !== el || media.childNodes.length !== 1) media.replaceChildren(el);
+    if (el === f.video && f.video.paused && f.stream) void f.video.play().catch(() => {});
+    media.dataset.rotation = String(view.pair.rotation ?? 0);
+
+    stage.dataset.status = view.status;
+    name.textContent = view.pair.peerName || t("Camera");
+    path.textContent = view.status === "live" ? (view.path === "server" ? t("Encrypted, through the server") : t("Encrypted, direct")) : t("Encrypted");
     const audioOnly = view.pair.quality === "audio";
-    if (view.status === "live" && audioOnly) tile.status.textContent = t("Sound only");
-    tile.status.hidden = view.status === "live" && !audioOnly;
-    tile.el.classList.toggle("audio-only", audioOnly);
+    stage.classList.toggle("audio-only", audioOnly);
+    statusText.textContent =
+      view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : audioOnly ? t("Sound only") : "";
+    retryBtn.hidden = view.status !== "offline";
+    status.hidden = view.status === "live" && !audioOnly;
 
-    const tracks = view.stream?.getTracks().length ?? 0;
-    if (view.stream !== tile.stream || tracks !== tile.tracks) {
-      tile.stream = view.stream;
-      tile.tracks = tracks;
-      tile.video.srcObject = view.stream;
-      tile.video.muted = muted;
-      if (view.stream) {
-        tile.video.play().catch(() => {
-          // The browser blocks the sound before a tap. Play the video without sound.
-          tile.video.muted = true;
-          muted = true;
-          void tile.video.play().catch(() => {});
-          render();
-        });
-      }
-      attachMeter(tile);
-    }
-
-    // The media relay: a canvas for the video, and the sound through the audio context.
-    if (view.relayCanvas !== tile.relayCanvas) {
-      tile.relayCanvas?.remove();
-      tile.relayCanvas = view.relayCanvas;
-      if (tile.relayCanvas) tile.videoBox.prepend(tile.relayCanvas);
-    }
-    if (view.relayAudio !== tile.relayAudio) {
-      tile.relayAudio?.disconnect();
-      tile.relayAudio = view.relayAudio;
-      tile.relayAudio?.connect(tile.analyser);
-      tile.relayAudio?.connect(tile.gain);
-    }
-    const server = view.path === "server";
-    tile.video.hidden = server;
-    // No sound from the camera while the parent talks: else the parent hears an echo.
-    tile.gain.gain.value = muted || view.talking ? 0 : 1;
-
-    tile.soundBtn.replaceChildren(svg(muted ? icons.muted : icons.speaker));
-    tile.unmuteOverlay.hidden = (!muted && audioCtx.state === "running") || view.status !== "live";
-    tile.talkBtn.disabled = view.status !== "live";
-    tile.talkBtn.classList.toggle("active", view.talking);
-    tile.talkBtn.lastChild!.textContent = view.talking ? t("Talking…") : t("Hold to talk");
-
-    tile.tools.replaceChildren(
-      ...(view.status === "live" && view.state.torchAvailable
-        ? [h("button", { class: `icon-btn ${view.state.torch ? "active" : ""}`, "aria-label": t("Torch"), title: t("Torch"), onclick: () => station.setTorch(view.pair.channel, !view.state.torch) }, svg(icons.torch))]
-        : []),
-      ...(view.status === "live" && view.state.canSwitch
-        ? [h("button", { class: "icon-btn", "aria-label": t("Switch camera"), title: t("Switch camera"), onclick: () => station.switchCamera(view.pair.channel) }, svg(icons.switch))]
-        : []),
-      ...(view.status !== "live" ? [h("button", { class: "btn small", onclick: () => station.retry(view.pair.channel) }, t("Try again"))] : []),
-    );
-    if (view.state.audioBlocked && view.status === "live") {
-      tile.tools.append(h("span", { class: "muted small" }, t("The camera phone must be tapped once before it can play your voice.")));
-    }
+    soundBtn.replaceChildren(svg(muted ? icons.muted : icons.speaker));
+    soundBtn.classList.toggle("off", muted);
+    unmute.hidden = (!muted && audioCtx.state === "running") || view.status !== "live";
+    talkBtn.disabled = view.status !== "live";
+    talkBtn.classList.toggle("active", view.talking);
+    talkPill.hidden = !view.talking;
+    qualityBtn.replaceChildren(svg(QUALITY_ICON[view.pair.quality ?? DEFAULT_QUALITY]));
+    screenBtn.classList.toggle("active", screen.enabled());
+    notice.hidden = !(view.state.audioBlocked && view.status === "live");
+    notice.textContent = t("The camera phone must be tapped once before it can play your voice.");
   }
 
-  // The sound meter: it shows the sound level also when the sound is off.
+  // The sound meter of the camera that the monitor shows. It works also when the sound is off.
   const data = new Uint8Array(512);
   let frame = 0;
   const loop = () => {
-    for (const tile of tiles.values()) {
-      tile.analyser.getByteTimeDomainData(data);
+    const view = current();
+    const f = view && feeds.get(view.pair.channel);
+    if (f) {
+      f.analyser.getByteTimeDomainData(data);
       let peak = 0;
       for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
       const level = Math.min(1, Math.sqrt(peak / 128) * 1.2);
-      tile.meter.style.width = `${Math.round(level * 100)}%`;
-      tile.meter.dataset.loud = level > 0.6 ? "1" : "";
+      meter.style.width = `${Math.round(level * 100)}%`;
+      meter.dataset.loud = level > 0.6 ? "1" : "";
     }
     frame = requestAnimationFrame(loop);
   };
   frame = requestAnimationFrame(loop);
   ctx.cleanup(() => cancelAnimationFrame(frame));
-
-  function qualityDialog(channel: string) {
-    const view = station.cameras().find((v) => v.pair.channel === channel);
-    if (!view) return;
-    const current = view.pair.quality ?? DEFAULT_QUALITY;
-    const options: Record<QualityPreset, [string, string]> = {
-      high: [t("High"), t("1080p, up to 30 frames each second. Uses the most data and battery.")],
-      normal: [t("Normal"), t("1080p, up to 20 frames each second.")],
-      saver: [t("Saver"), t("1080p, up to 8 frames each second. Uses less data and battery.")],
-      audio: [t("Sound only"), t("No video. Good for the night.")],
-    };
-    const close = dialog(
-      h(
-        "div",
-        { class: "stack" },
-        h("h2", {}, t("Video quality")),
-        h("p", { class: "muted small" }, t("If the connection is slow, Kameroun reduces the frame rate first and keeps the resolution.")),
-        h(
-          "div",
-          { class: "choices" },
-          ...QUALITY_PRESETS.map((preset) =>
-            h(
-              "button",
-              {
-                class: `choice ${preset === current ? "selected" : ""}`,
-                "data-testid": `quality-${preset}`,
-                onclick: async () => {
-                  close();
-                  await station.setQuality(channel, preset);
-                },
-              },
-              h("strong", {}, options[preset][0]),
-              h("span", { class: "muted small" }, options[preset][1]),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  function cameraMenu(anchor: HTMLElement, channel: string) {
-    const view = station.cameras().find((v) => v.pair.channel === channel);
-    if (!view) return;
-    const name = view.pair.peerName || t("Camera");
-    popupMenu(anchor, [
-      {
-        label: t("Technical information"),
-        icon: icons.info,
-        testid: "tech-info",
-        action: () => techDialog(name, (rates) => station.techInfo(channel, rates), () => station.connectionLog(channel)),
-      },
-      { label: t("Video quality"), icon: icons.camera, testid: "quality", action: () => qualityDialog(channel) },
-      { label: t("Safety code"), icon: icons.lock, action: () => dialog(h("div", { class: "stack" }, h("h2", {}, name), safetyCodeBlock(view.pair))) },
-      {
-        label: t("Remove the pairing"),
-        icon: icons.trash,
-        danger: true,
-        testid: "unpair",
-        action: async () => {
-          if (await confirmDialog(t("Remove the pairing with {0}? You will need a new QR code to connect again.", name), t("Remove")))
-            await station.unpair(channel);
-        },
-      },
-    ]);
-  }
 
   render();
   await station.start();

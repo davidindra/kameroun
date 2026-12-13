@@ -1,10 +1,16 @@
-/** The camera page: the device next to the baby. */
+/**
+ * The camera page: the device next to the baby. The camera image fills the page, the controls
+ * float on it. The "More" menu has the list of the monitors and the settings.
+ */
 import { CameraStation } from "./camera-station";
 import { plural, t } from "./i18n";
 import { icons } from "./icons";
 import { updateSettings, type Pair } from "./store";
 import { techDialog } from "./tech";
-import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, popupMenu, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
+import {
+  autoHide, confirmDialog, defaultName, dialog, fullscreenButton, hudButton, keepScreenOn, menuOpen, pairedDialog, popupMenu,
+  qrPanel, safetyCodeBlock, scanDialog, serverDot, type MenuEntry, type PageContext,
+} from "./ui";
 import { h, svg } from "./util";
 
 export async function cameraPage(root: HTMLElement, ctx: PageContext) {
@@ -13,20 +19,36 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
   if (!settings.cameraName) await updateSettings({ cameraName });
 
   const preview = h("video", { class: "preview", autoplay: true, playsinline: true, muted: true });
-  const badge = h("div", { class: "live-badge" });
+  const badge = h("div", { class: "live-badge", "data-testid": "camera-live" });
   const talkBadge = h("div", { class: "talk-badge", hidden: true }, svg(icons.mic), t("A parent is talking"));
-  const controls = h("div", { class: "controls" });
   const error = h("div", { class: "error", hidden: true });
   const audioBanner = h("button", { class: "banner", hidden: true }, t("Tap here to allow the voice of the parent on this phone."));
-  const list = h("ul", { class: "peer-list" });
-  const addArea = h("div", { class: "add-area" });
-  const nameInput = h("input", { type: "text", value: cameraName, maxlength: 40, "aria-label": t("Name of this camera") });
+  const pairCard = h("div", { class: "pair-card", hidden: true });
   const night = h("div", { class: "night", hidden: true }, h("p", {}, t("Kameroun is on. Tap the screen to show it.")));
 
-  const monitorsSection = h("section", { class: "monitors" }, h("h2", {}, t("Monitors")), list, addArea);
   const station = new CameraStation(() => render());
   ctx.cleanup(() => station.stop());
-  const screen = keepScreenOn(ctx);
+  // The camera must stay on: the browser stops the camera when the screen is off.
+  keepScreenOn(ctx);
+
+  const torchBtn = hudButton(t("Torch"), icons.torch);
+  const switchBtn = hudButton(t("Switch camera"), icons.switch);
+  const nightBtn = hudButton(t("Black screen"), icons.moon);
+  const moreBtn = hudButton(t("More"), icons.more, { "data-testid": "camera-more" });
+  const bar = h("div", { class: "hud hud-bar" }, torchBtn, switchBtn, nightBtn, fullscreenButton(ctx), moreBtn);
+  const stage = h(
+    "main",
+    { class: "stage camera-stage" },
+    preview,
+    h("div", { class: "hud hud-top" }, h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, badge, serverDot(ctx)))),
+    h("div", { class: "hud-alerts" }, error, audioBanner),
+    talkBadge,
+    pairCard,
+    bar,
+    night,
+  );
+  root.append(stage);
+  autoHide(ctx, stage, () => menuOpen() || !pairCard.hidden || !error.hidden);
 
   let qr: ReturnType<typeof qrPanel> | null = null;
   ctx.cleanup(() => qr?.stop());
@@ -56,6 +78,26 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
     scanDialog("monitor", cameraName, onPaired, () => void station.resumeCapture().catch(showError));
   };
 
+  const renameDialog = () => {
+    const input = h("input", { type: "text", value: cameraName, maxlength: 40, "aria-label": t("Name of this camera") }) as HTMLInputElement;
+    const save = () => {
+      cameraName = input.value.trim() || defaultName("camera");
+      void station.rename(cameraName);
+      close();
+    };
+    input.addEventListener("keydown", (e) => e.key === "Enter" && save());
+    const close = dialog(
+      h(
+        "div",
+        { class: "stack" },
+        h("h2", {}, t("Name of this camera")),
+        input,
+        h("div", { class: "row" }, h("button", { class: "btn primary", onclick: save }, t("Save"))),
+      ),
+    );
+    input.focus();
+  };
+
   const showError = (e: unknown) => {
     const name = (e as Error)?.name;
     error.hidden = false;
@@ -67,106 +109,38 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
           : t("The camera does not start: {0}", (e as Error)?.message ?? String(e));
   };
 
-  nameInput.addEventListener("change", () => {
-    cameraName = nameInput.value.trim() || defaultName("camera");
-    nameInput.value = cameraName;
-    void station.rename(cameraName);
-  });
   audioBanner.onclick = () => station.unblockAudio();
   night.onclick = () => (night.hidden = true);
+  nightBtn.onclick = () => (night.hidden = false);
+  torchBtn.onclick = () => void station.setTorch(!station.state.torch);
+  switchBtn.onclick = () => void station.switchCamera().catch(showError);
 
-  const nightBtn = h("button", { class: "icon-btn", "aria-label": t("Black screen"), title: t("Black screen"), onclick: () => (night.hidden = false) }, svg(icons.moon));
-
-  root.append(
-    topBar(t("Camera"), ctx, nightBtn),
-    h(
-      "main",
-      { class: "page camera-page" },
-      error,
-      audioBanner,
-      h("div", { class: "preview-wrap" }, preview, badge, talkBadge),
-      controls,
-      h("label", { class: "field" }, h("span", {}, t("Name of this camera")), nameInput),
-      monitorsSection,
-      h(
-        "p",
-        { class: "muted small" },
-        t("Keep this page open and connect the phone to a charger. The screen stays on; use the moon button to make it black."),
-      ),
-    ),
-    night,
-  );
-
-  let lastPairs: string | null = null;
-  let previewSource: MediaStream | null = null;
-  function render() {
-    // The preview shows only the video. If it also played the microphone, the camera would
-    // hear itself and send an echo to the monitors.
-    if (previewSource !== station.stream) {
-      previewSource = station.stream;
-      preview.srcObject = station.stream ? new MediaStream(station.stream.getVideoTracks()) : null;
-    }
+  moreBtn.onclick = () => {
     const viewers = station.viewers();
-    const connected = viewers.filter((v) => v.connected).length;
-    badge.textContent = connected ? plural(connected, "Live: {0} monitor", "Live: {0} monitors") : t("Waiting for a monitor");
-    badge.classList.toggle("on", connected > 0);
-    talkBadge.hidden = !station.state.talking;
-    audioBanner.hidden = !station.state.audioBlocked;
-
-    controls.replaceChildren(
-      ...(station.state.torchAvailable
-        ? [h("button", { class: `btn ${station.state.torch ? "active" : ""}`, onclick: () => void station.setTorch(!station.state.torch) }, svg(icons.torch), station.state.torch ? t("Torch off") : t("Torch on"))]
-        : []),
-      ...(station.state.canSwitch ? [h("button", { class: "btn", onclick: () => void station.switchCamera().catch(showError) }, svg(icons.switch), t("Switch camera"))] : []),
-      ...(screen.active() ? [h("span", { class: "muted small" }, t("The screen stays on."))] : []),
-    );
-
-    list.replaceChildren(
-      ...viewers.map((v) =>
-        h(
-          "li",
-          { class: "peer" },
-          h("span", { class: `dot ${v.connected ? "live" : v.online ? "online" : ""}` }),
-          h(
-            "div",
-            { class: "peer-main" },
-            h("div", { class: "peer-name" }, v.pair.peerName || t("Monitor")),
-            h(
-              "div",
-              { class: "muted small" },
-              v.connected ? (v.path === "server" ? t("Watching, through the server") : t("Watching, direct connection")) : v.online ? t("Online") : t("Offline"),
-              v.talking ? ` · ${t("talking")}` : "",
-            ),
-          ),
-          h("button", { class: "icon-btn", "aria-label": t("More"), onclick: (e: Event) => peerMenu(e.currentTarget as HTMLElement, v.pair) }, svg(icons.more)),
-        ),
-      ),
-    );
-
-    // Without monitors, show the QR code at once: it is the next step for the user.
-    const pairsKey = viewers.map((v) => v.pair.channel).join();
-    if (pairsKey !== lastPairs) {
-      lastPairs = pairsKey;
-      // Without monitors, the QR code is the most important part: show it at the top.
-      monitorsSection.classList.toggle("first", viewers.length === 0);
-      qr?.stop();
-      qr = null;
-      if (viewers.length === 0) {
-        qr = qrPanel("camera", () => cameraName, onPaired);
-        addArea.replaceChildren(
-          h("p", {}, t("No monitor is paired yet. Scan this QR code with the parent's phone.")),
-          qr.el,
-          h("button", { class: "btn link", onclick: () => void scanMonitor() }, svg(icons.scan), t("Or scan the QR code of the monitor")),
-        );
-      } else {
-        addArea.replaceChildren(h("button", { class: "btn", onclick: showAddDialog, "data-testid": "add-monitor" }, svg(icons.plus), t("Add a monitor")));
-      }
+    const entries: MenuEntry[] = [{ heading: t("Monitors") }];
+    for (const v of viewers) {
+      entries.push({
+        label: v.pair.peerName || t("Monitor"),
+        hint:
+          (v.connected ? (v.path === "server" ? t("Watching, through the server") : t("Watching, direct connection")) : v.online ? t("Online") : t("Offline")) +
+          (v.talking ? ` · ${t("talking")}` : ""),
+        dot: v.connected ? "live" : v.online ? "online" : "off",
+        action: () => peerMenu(v.pair),
+      });
     }
-  }
+    entries.push(
+      { label: t("Add a monitor"), icon: icons.plus, testid: "add-monitor", action: showAddDialog },
+      "-",
+      { label: t("Name of this camera"), hint: cameraName, icon: icons.pencil, action: renameDialog },
+      { label: t("Start page"), icon: icons.home, action: () => ctx.navigate("/") },
+    );
+    popupMenu(moreBtn, entries);
+  };
 
-  function peerMenu(anchor: HTMLElement, pair: Pair) {
+  function peerMenu(pair: Pair) {
     const name = pair.peerName || t("Monitor");
-    popupMenu(anchor, [
+    popupMenu(moreBtn, [
+      { heading: name },
       {
         label: t("Technical information"),
         icon: icons.info,
@@ -183,6 +157,46 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
         },
       },
     ]);
+  }
+
+  let lastPairs: string | null = null;
+  let previewSource: MediaStream | null = null;
+  function render() {
+    // The preview shows only the video. If it also played the microphone, the camera would
+    // hear itself and send an echo to the monitors.
+    if (previewSource !== station.stream) {
+      previewSource = station.stream;
+      preview.srcObject = station.stream ? new MediaStream(station.stream.getVideoTracks()) : null;
+    }
+    const viewers = station.viewers();
+    const connected = viewers.filter((v) => v.connected);
+    badge.textContent = connected.length ? plural(connected.length, "Live: {0} monitor", "Live: {0} monitors") : t("Waiting for a monitor");
+    badge.classList.toggle("on", connected.length > 0);
+    badge.dataset.paths = connected.map((v) => v.path).join(",");
+    talkBadge.hidden = !station.state.talking;
+    audioBanner.hidden = !station.state.audioBlocked;
+    torchBtn.hidden = !station.state.torchAvailable;
+    torchBtn.classList.toggle("active", !!station.state.torch);
+    switchBtn.hidden = !station.state.canSwitch;
+
+    // Without monitors, the QR code is the next step for the user: show it on the video.
+    const pairsKey = viewers.map((v) => v.pair.channel).join();
+    if (pairsKey !== lastPairs) {
+      lastPairs = pairsKey;
+      qr?.stop();
+      qr = null;
+      pairCard.hidden = viewers.length > 0;
+      if (viewers.length === 0) {
+        qr = qrPanel("camera", () => cameraName, onPaired);
+        pairCard.replaceChildren(
+          h("p", {}, t("No monitor is paired yet. Scan this QR code with the parent's phone.")),
+          qr.el,
+          h("button", { class: "btn link", onclick: () => void scanMonitor() }, svg(icons.scan), t("Or scan the QR code of the monitor")),
+        );
+      } else {
+        pairCard.replaceChildren();
+      }
+    }
   }
 
   render();

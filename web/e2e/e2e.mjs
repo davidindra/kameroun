@@ -67,10 +67,8 @@ async function waitLive(page, ms = 30_000) {
   );
 }
 
-/** Opens "More" > "Video quality" on the monitor and selects a preset. */
+/** Opens the quality menu on the monitor and selects a preset. */
 async function setQuality(preset) {
-  await mon.page.click('[data-testid="more"]');
-  await mon.page.waitForSelector('[data-testid="quality"]');
   await mon.page.click('[data-testid="quality"]');
   await mon.page.waitForSelector(`[data-testid="quality-${preset}"]`);
   await mon.page.click(`[data-testid="quality-${preset}"]`);
@@ -124,8 +122,7 @@ try {
   await waitLive(mon.page);
   const path = await mon.page.$eval(".tile .path", (e) => e.textContent);
   check(noDirect ? /server/i.test(path) : !/server/i.test(path), `live, ${path}`);
-  await mon.page.waitForFunction(() => document.querySelector(".peer .dot.live") === null || true);
-  await cam.page.waitForSelector(".peer .dot.live", { timeout: 10_000 });
+  await cam.page.waitForSelector(".live-badge.on", { timeout: 10_000 });
   check(true, "camera shows the connected monitor");
   const preview = await cam.page.$eval(".preview", (v) => ({ muted: v.muted, audio: v.srcObject?.getAudioTracks().length ?? -1 }));
   check(preview.muted && preview.audio === 0, "the camera preview does not play the microphone (no echo)");
@@ -140,6 +137,37 @@ try {
   }
   await shot(mon.page, "04-monitor-live");
   await shot(cam.page, "05-camera-live");
+
+  step("controls on the video");
+  await mon.page.click('[data-testid="rotate"]');
+  await mon.page
+    .waitForFunction(() => document.querySelector(".media")?.dataset.rotation === "90", { timeout: 3000 })
+    .then(() => check(true, "rotate the video"))
+    .catch(() => check(false, "rotate the video"));
+  await shot(mon.page, "04b-monitor-rotated");
+  for (const r of ["180", "270", "0"]) {
+    await mon.page.click('[data-testid="rotate"]');
+    await mon.page.waitForFunction((x) => document.querySelector(".media")?.dataset.rotation === x, { timeout: 3000 }, r);
+  }
+  await mon.page.click('[data-testid="quality"]');
+  await mon.page.waitForSelector('[data-testid="quality-normal"]');
+  await shot(mon.page, "04c-monitor-quality-menu");
+  await mon.page.keyboard.press("Escape");
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="tech-info"]');
+  await shot(mon.page, "04d-monitor-more-menu");
+  await mon.page.keyboard.press("Escape");
+  await cam.page.click('[data-testid="camera-more"]');
+  await cam.page.waitForSelector('[data-testid="add-monitor"]');
+  await shot(cam.page, "05b-camera-more-menu");
+  await cam.page.keyboard.press("Escape");
+  // Without input, the controls hide after 5 s (not while the "Turn on the sound" button shows).
+  await mon.page.click('[data-testid="unmute"]').catch(() => {});
+  await new Promise((r) => setTimeout(r, 5800));
+  check(await mon.page.$eval(".stage", (e) => e.classList.contains("idle")), `the controls hide without input (${await mon.page.$eval(".stage", (e) => [e.className, e.dataset.status, document.querySelector(".unmute").hidden, !!document.querySelector(".popup-menu")].join(" "))})`);
+  await shot(mon.page, "04e-monitor-idle");
+  await mon.page.mouse.move(10, 10);
+  await mon.page.mouse.move(20, 20);
 
   step("push to talk");
   const talk = await mon.page.$('[data-testid="talk"]');
@@ -191,7 +219,7 @@ try {
   await cam.page.waitForSelector(".talk-badge:not([hidden])", { timeout: 10_000 });
   check(true, "push to talk through the server");
   await mon.page.mouse.up();
-  await cam.page.waitForFunction(() => /server/i.test(document.querySelector(".peer")?.textContent ?? ""), { timeout: 5000 })
+  await cam.page.waitForFunction(() => /server/.test(document.querySelector('[data-testid="camera-live"]')?.dataset.paths ?? ""), { timeout: 5000 })
     .then(() => check(true, "the camera shows the server path"))
     .catch(() => check(false, "the camera shows the server path"));
 

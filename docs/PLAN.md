@@ -52,6 +52,11 @@ phones are in progress. Phase 2 (Android) has not started.
       signaling, WebRTC states, candidates, round-trip time, codecs, resolution, frame rate,
       bit rates, lost packets, media relay counters, capture settings; it updates each second,
       with the connection log), safety code, remove the pairing.
+- [x] Simple user interface: the video fills the page, round controls float on it and hide
+      after 5 s. Monitor: sound, push to talk, rotate the video, quality (icon shows the
+      preset), full screen, keep the screen on, "More" (cameras, add a camera, torch, switch
+      camera, technical information, safety code, remove the pairing). Camera: torch, switch
+      camera, black screen, full screen, "More" (monitors, add a monitor, name).
 - [x] Video quality: 1080p capture, presets high / normal / saver / sound only for each camera
       (monitor menu), WebRTC keeps the resolution and reduces the frame rate, bit rate
       adaptation of the media relay. Not tested yet: the adaptation on a real slow network

@@ -21,4 +21,18 @@ export const icons = {
   more: icon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
   copy: icon('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>'),
   info: icon('<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.5"/>'),
+  rotate: icon('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>'),
+  screenOn: icon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/>'),
+  exitFullscreen: icon('<path d="M9 4v5H4"/><path d="M20 9h-5V4"/><path d="M15 20v-5h5"/><path d="M4 15h5v5"/>'),
+  check: icon('<path d="M5 12l5 5 9-10"/>'),
+  home: icon('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
+  pencil: icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  headphones: icon('<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/>'),
 };
+
+/** Signal bars: 1 to 3 bars are bright, the others are dim. */
+export function barsIcon(level: number): string {
+  const bar = (i: number, x: number, y: number) =>
+    `<rect x="${x}" y="${y}" width="4" height="${20 - y}" rx="1" fill="currentColor" stroke="none" opacity="${i <= level ? 1 : 0.3}"/>`;
+  return icon(bar(1, 3, 14) + bar(2, 10, 9) + bar(3, 17, 4));
+}

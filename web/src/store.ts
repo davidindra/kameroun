@@ -19,6 +19,8 @@ export interface Pair {
   created: number;
   /** Monitor only: the video quality that the monitor asks for (see quality.ts). */
   quality?: QualityPreset;
+  /** Monitor only: the rotation of the video in degrees (0, 90, 180, 270). */
+  rotation?: number;
 }
 
 export interface Settings {
@@ -29,6 +31,10 @@ export interface Settings {
   facing?: "user" | "environment";
   /** The deviceId of the selected video input, if the user selected one. */
   videoInput?: string;
+  /** Monitor: keep the screen on. */
+  keepScreenOn?: boolean;
+  /** Monitor: the channel of the camera that the monitor shows. */
+  activeCamera?: string;
 }
 
 const DB_NAME = "kameroun";
@@ -114,7 +120,7 @@ export async function savePair(pair: Pair): Promise<void> {
   changed();
 }
 
-export async function updatePair(channel: string, change: Partial<Pick<Pair, "peerName" | "quality">>): Promise<void> {
+export async function updatePair(channel: string, change: Partial<Pick<Pair, "peerName" | "quality" | "rotation">>): Promise<void> {
   const p = await getPair(channel);
   if (!p) return;
   if (change.peerName !== undefined && change.peerName === p.peerName) return;

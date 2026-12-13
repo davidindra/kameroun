@@ -160,6 +160,15 @@ export class MonitorStation {
     this.onChange();
   }
 
+  /** Saves the rotation of the video of a camera (only on this monitor). */
+  async setRotation(channel: string, rotation: number) {
+    const c = this.connections.get(channel);
+    if (!c) return;
+    c.view.pair = { ...c.view.pair, rotation };
+    await updatePair(channel, { rotation });
+    this.onChange();
+  }
+
   /** Asks the camera to send the media through the server. */
   private async requestRelay(c: Connection) {
     c.relayAt = Date.now();
