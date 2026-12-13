@@ -78,11 +78,11 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
 
 | kind | from | fields | meaning |
 |---|---|---|---|
-| `hello` | monitor | `sid`, `name` | start a new session |
+| `hello` | monitor | `sid`, `name`, `quality` | start a new session |
 | `offer` | camera | `sid`, `sdp`, `name` | the SDP offer of the camera |
 | `answer` | monitor | `sid`, `sdp` | the SDP answer |
 | `ice` | both | `sid`, `c` | one ICE candidate |
-| `relay` | monitor | `sid`, `video[]`, `audio[]`, `talk[]` | use the media relay; the codecs that the monitor can decode (and encode for talk) |
+| `relay` | monitor | `sid`, `video[]`, `audio[]`, `talk[]`, `quality` | use the media relay; the codecs that the monitor can decode (and encode for talk) |
 | `relay-ready` | camera | `sid`, `key`, `video`, `audio`, `talk` | the selected codecs and the session key of the media relay |
 | `relay-fail` | camera | `sid`, `reason` | the camera cannot use the media relay (no common codec) |
 | `relay-stop` | monitor | `sid` | WebRTC works now; stop the media relay |
@@ -111,6 +111,24 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
   camera is offline when there is no working session.
 - The camera can have sessions with more monitors. A monitor can show more cameras.
 
+## Video quality
+
+The monitor selects a quality preset for each camera ("More" > "Video quality"). It sends
+the preset in `hello`, in `relay` and, after a change, in a control message `quality`.
+
+| preset | frame rate | WebRTC maximum | relay maximum |
+|---|---|---|---|
+| `high` | 30 | 6 Mbit/s | 3 Mbit/s |
+| `normal` (default) | 20 | 2.5 Mbit/s | 1.5 Mbit/s |
+| `saver` | 8 | 0.6 Mbit/s | 0.5 Mbit/s |
+| `audio` | no video | | |
+
+The camera captures 1080p if the camera can do it. All presets with video keep this
+resolution (decision of David, 2026-12-13): a lower quality and a slow network reduce the
+frame rate and the bit rate. WebRTC gets `degradationPreference: "maintain-resolution"`,
+`maxBitrate` and `maxFramerate`, and adapts the bit rate itself. With `audio`, the camera
+stops the video encoding (WebRTC: `active: false`).
+
 ## Media relay
 
 The media relay replaces a TURN server. It needs only the HTTPS port of the site.
@@ -119,10 +137,15 @@ The media relay replaces a TURN server. It needs only the HTTPS port of the site
   each frame to the other members of the channel (4 members maximum). It keeps nothing.
   Limits: 512 KiB for each frame, 1.5 MB/s for each connection (token bucket), 96 frames in
   the queue of a receiver. A frame over a limit is dropped, not queued.
-- **Video** (`video-codec.ts`): the camera draws the camera image into a canvas (maximum
-  width 960) 15 times each second and encodes it with WebCodecs: H.264 baseline in Annex B
-  format, else VP8, 700 kbit/s, a key frame each 4 s. The monitor decodes it into a canvas.
-  The camera uses one encoder for all monitors on the relay.
+- **Video** (`video-codec.ts`): the camera draws the camera image into a canvas and encodes
+  it with WebCodecs: H.264 baseline level 4.0 in Annex B format, else VP8, a key frame each
+  4 s. The monitor decodes it into a canvas. The camera uses one encoder for all monitors on
+  the relay, with the lowest target of these monitors.
+- **Bit rate adaptation** (`quality.ts`): each second, the camera examines each monitor on the
+  relay. Dropped frames, a send buffer with more than 0.5 s of data, or key frame requests of
+  the monitor decrease the bit rate by 30 %. After 3 s without problems, the bit rate
+  increases by 15 %, up to the maximum of the quality preset. The frame rate goes down first.
+  The resolution stays 1080p down to 300 kbit/s.
 - **Sound** (`audio-codec.ts`): mono, 48 kHz. Opus at 32 kbit/s (WebCodecs), else 16-bit PCM
   at 16 kHz. Chrome gives the samples directly (MediaStreamTrackProcessor); other browsers use
   an AudioWorklet. The monitor plays the sound through an AudioWorklet with a jitter buffer

@@ -1,4 +1,5 @@
 /** WebRTC helpers that the camera and the monitor share. */
+import { LIMITS, type QualityPreset } from "./quality";
 
 /**
  * The WebRTC configuration. Kameroun uses no STUN or TURN server: WebRTC connects directly
@@ -52,4 +53,38 @@ export type ControlMessage =
   | { type: "switch" }
   | { type: "talk"; on: boolean }
   /** The monitor lost relay frames and needs a key frame. */
-  | { type: "key" };
+  | { type: "key" }
+  /** The monitor selected a different video quality (see quality.ts). */
+  | { type: "quality"; preset: QualityPreset };
+
+/**
+ * Applies a quality preset to the video sender of a WebRTC connection. WebRTC adapts the bit
+ * rate itself. "maintain-resolution" tells it to keep 1080p and to reduce the frame rate when
+ * the network or the processor is too slow.
+ */
+export async function applyQuality(pc: RTCPeerConnection, preset: QualityPreset) {
+  const sender = pc.getSenders().find((x) => x.track?.kind === "video");
+  if (!sender) return;
+  const limits = LIMITS[preset];
+  const params = sender.getParameters() as RTCRtpSendParameters & { degradationPreference?: string };
+  if (!params.encodings?.length) return;
+  params.degradationPreference = "maintain-resolution";
+  const e = params.encodings[0];
+  e.active = limits.video;
+  if (limits.video) {
+    e.maxBitrate = limits.webrtcMax;
+    e.maxFramerate = limits.fps;
+    e.scaleResolutionDownBy = 1;
+  }
+  try {
+    await sender.setParameters(params);
+  } catch (err) {
+    // Some browsers do not know all parameters. Try again without the preference.
+    try {
+      delete params.degradationPreference;
+      await sender.setParameters(params);
+    } catch {
+      console.warn("kameroun: quality not applied", err);
+    }
+  }
+}

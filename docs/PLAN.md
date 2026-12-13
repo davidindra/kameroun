@@ -52,6 +52,10 @@ phones are in progress. Phase 2 (Android) has not started.
       signaling, WebRTC states, candidates, round-trip time, codecs, resolution, frame rate,
       bit rates, lost packets, media relay counters, capture settings; it updates each second,
       with the connection log), safety code, remove the pairing.
+- [x] Video quality: 1080p capture, presets high / normal / saver / sound only for each camera
+      (monitor menu), WebRTC keeps the resolution and reduces the frame rate, bit rate
+      adaptation of the media relay. Not tested yet: the adaptation on a real slow network
+      (Chrome cannot throttle WebSockets in the test).
 - [x] Fix: the camera preview played the microphone (echo). The preview now has only video.
 - [x] Media relay instead of TURN: `/media` binary WebSocket relay on the server; WebCodecs
       video (H.264, else VP8) and sound (Opus, else PCM); end-to-end encryption with a session
@@ -85,8 +89,6 @@ phones are in progress. Phase 2 (Android) has not started.
 - [ ] Cry alert: a sound level threshold on the camera, a notification on the monitor (also
       with the screen off), optional vibration. (David: later.)
 - [ ] Service worker: offline start of the web client and faster load.
-- [ ] Quality settings: resolution and frame rate, a "sound only" mode to save battery and data.
-- [ ] Adaptive bit rate of the media relay (now a fixed 700 kbit/s; the relay only drops frames).
 - [ ] Optional STUN for direct internet connections (needs UDP, thus only as an option).
 - [ ] Stop the camera capture when no monitor is connected (save battery), start it at a hello.
 - [ ] Media Session API on the monitor (controls on the lock screen), background sound tests.

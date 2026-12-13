@@ -10,6 +10,7 @@
 import { AudioCapture, AudioPlayback, audioDecodeCodecs, audioEncodeCodecs, pickAudioCodec, type AudioCodec } from "./audio-codec";
 import { Direction, FrameOpener, FrameSealer, importMediaKey, Kind, newMediaKey, type Frame } from "./media-frames";
 import { MediaSocket } from "./media-socket";
+import { DEFAULT_QUALITY, isPreset, LIMITS, RelayRate, relayTarget, type QualityPreset } from "./quality";
 import type { ControlMessage } from "./rtc";
 import { VideoCapture, VideoPlayback, videoDecodeCodecs, videoEncodeCodecs } from "./video-codec";
 
@@ -17,6 +18,7 @@ export interface RelayRequest {
   video: string[];
   audio: AudioCodec[];
   talk: AudioCodec[];
+  quality?: QualityPreset;
 }
 
 export interface RelayReady {
@@ -114,6 +116,12 @@ interface CameraViewer {
   talkCodec: AudioCodec;
   talk: AudioPlayback | null;
   started: number;
+  quality: QualityPreset;
+  rate: RelayRate;
+  /** Counters at the last adaptation step. */
+  lastDropped: number;
+  keyRequests: number;
+  lastKeyRequests: number;
 }
 
 /** Technical information about the relay of one monitor (camera side). */
@@ -131,7 +139,16 @@ export interface CameraRelayStats {
   encoded: number;
   size: string;
   started: number;
+  quality: QualityPreset;
+  /** The bit rate that the adaptation allows for this monitor. */
+  rate: number;
+  /** The target of the shared encoder. */
+  encoderBitrate: number;
+  encoderFps: number;
 }
+
+/** The adaptation runs each second. */
+const ADAPT_INTERVAL_MS = 1000;
 
 /** The camera side: one shared encoder for all monitors that use the relay. */
 export class CameraRelay {
@@ -140,6 +157,7 @@ export class CameraRelay {
   private audio: AudioCapture | null = null;
   private stream: MediaStream | null = null;
   private talkCtx: AudioContext | null = null;
+  private adaptTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly hooks: {
@@ -175,6 +193,10 @@ export class CameraRelay {
       encoded: this.video?.encoded ?? 0,
       size: this.video?.size ?? "",
       started: v.started,
+      quality: v.quality,
+      rate: v.rate.rate,
+      encoderBitrate: this.video?.running ? this.video.bitrate : 0,
+      encoderFps: this.video?.running ? this.video.fps : 0,
     };
   }
 
@@ -190,6 +212,7 @@ export class CameraRelay {
     const audioCodec = this.audio && request.audio.includes(this.audio.codec) ? this.audio.codec : pickAudioCodec(encAudio, request.audio);
     const talk = pickAudioCodec(request.talk, decAudio);
     const { key, raw } = await newMediaKey();
+    const quality = isPreset(request.quality) ? request.quality : DEFAULT_QUALITY;
 
     const socket = new MediaSocket(channel, (data) => viewer.receiver.receive(data), () => {
       viewer.needKey = true;
@@ -207,9 +230,16 @@ export class CameraRelay {
       talkCodec: talk,
       talk: null,
       started: Date.now(),
+      quality,
+      rate: new RelayRate(quality),
+      lastDropped: 0,
+      keyRequests: 0,
+      lastKeyRequests: 0,
     };
     this.viewers.set(channel, viewer);
     await this.ensureCapture(videoCodec, audioCodec);
+    this.updateTarget();
+    this.adaptTimer ??= setInterval(() => this.adapt(), ADAPT_INTERVAL_MS);
     return { key: raw, video: videoCodec, audio: audioCodec, talk };
   }
 
@@ -219,8 +249,62 @@ export class CameraRelay {
     this.viewers.delete(channel);
     v.socket.close();
     v.talk?.close();
-    if (this.viewers.size === 0) this.stopCapture();
+    if (this.viewers.size === 0) {
+      this.stopCapture();
+      if (this.adaptTimer) clearInterval(this.adaptTimer);
+      this.adaptTimer = null;
+    } else {
+      this.updateTarget();
+    }
     this.hooks.onChange();
+  }
+
+  /** The monitor selected a different quality. */
+  setQuality(channel: string, quality: QualityPreset) {
+    const v = this.viewers.get(channel);
+    if (!v || v.quality === quality) return;
+    v.quality = quality;
+    v.rate.setPreset(quality);
+    v.needKey = true;
+    this.updateTarget();
+  }
+
+  /**
+   * The bit rate adaptation. A monitor with a slow connection gets a lower bit rate: dropped
+   * frames, a full send buffer or key frame requests (lost frames) reduce it.
+   */
+  private adapt() {
+    let changed = false;
+    for (const v of this.viewers.values()) {
+      if (!LIMITS[v.quality].video || !v.socket.open) continue;
+      const bytesPerSecond = v.rate.rate / 8;
+      const dropped = v.sender.dropped - v.lastDropped;
+      const keys = v.keyRequests - v.lastKeyRequests;
+      v.lastDropped = v.sender.dropped;
+      v.lastKeyRequests = v.keyRequests;
+      const congested = dropped > 0 || keys > 0 || v.socket.buffered > bytesPerSecond / 2;
+      const idle = v.socket.buffered < bytesPerSecond / 10;
+      if (v.rate.update(congested, idle)) changed = true;
+    }
+    if (changed) this.updateTarget();
+  }
+
+  /**
+   * One encoder serves all monitors on the relay. It uses the lowest target of the monitors
+   * that want video, thus no monitor gets more data than its connection can carry.
+   */
+  private updateTarget() {
+    if (!this.video) return;
+    const targets = [...this.viewers.values()]
+      .filter((v) => LIMITS[v.quality].video)
+      .map((v) => relayTarget(v.quality, v.rate.rate));
+    if (!targets.length) {
+      this.video.pause();
+      return;
+    }
+    const target = targets.reduce((a, b) => (b.bitrate < a.bitrate ? b : a));
+    this.video.setTarget(target);
+    this.video.start();
   }
 
   stopAll() {
@@ -290,6 +374,7 @@ export class CameraRelay {
     const isVideo = frame.kind === Kind.VideoKey || frame.kind === Kind.VideoDelta;
     for (const v of this.viewers.values()) {
       if (isVideo) {
+        if (!LIMITS[v.quality].video) continue;
         if (v.needKey && frame.kind !== Kind.VideoKey) continue;
         if (v.sender.send(frame)) v.needKey = false;
         else {
@@ -310,6 +395,7 @@ export class CameraRelay {
       const msg = parseControl(frame.data);
       if (!msg) return;
       if (msg.type === "key") {
+        v.keyRequests++;
         v.needKey = true;
         this.video?.requestKeyFrame();
       } else {
@@ -331,8 +417,8 @@ export class CameraRelay {
 }
 
 /** What the monitor can decode and encode, for the "relay" request. */
-export async function relayRequest(): Promise<RelayRequest> {
-  return { video: await videoDecodeCodecs(), audio: await audioDecodeCodecs(), talk: await audioEncodeCodecs() };
+export async function relayRequest(quality: QualityPreset): Promise<RelayRequest> {
+  return { video: await videoDecodeCodecs(), audio: await audioDecodeCodecs(), talk: await audioEncodeCodecs(), quality };
 }
 
 /** The monitor side of one relay session. */

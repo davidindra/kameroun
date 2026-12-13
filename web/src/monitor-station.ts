@@ -5,7 +5,8 @@
 import { cleanName } from "./pairing";
 import { t } from "./i18n";
 import { MonitorRelay, relayRequest, type RelayReady } from "./relay";
-import { age, bytes, duration, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
+import { age, bytes, duration, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
+import { DEFAULT_QUALITY, type QualityPreset } from "./quality";
 import { CandidateQueue, forceServer, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, type Pair } from "./store";
@@ -140,16 +141,30 @@ export class MonitorStation {
     } else {
       this.trace(c, "hello");
       const s = await getSettings();
-      await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "" });
+      await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "", quality: this.quality(c) });
     }
     this.updateStatus(c);
+  }
+
+  private quality(c: Connection): QualityPreset {
+    return c.view.pair.quality ?? DEFAULT_QUALITY;
+  }
+
+  /** Saves the quality for a camera and tells the camera. */
+  async setQuality(channel: string, preset: QualityPreset) {
+    const c = this.connections.get(channel);
+    if (!c) return;
+    c.view.pair = { ...c.view.pair, quality: preset };
+    await updatePair(channel, { quality: preset });
+    this.send(channel, { type: "quality", preset });
+    this.onChange();
   }
 
   /** Asks the camera to send the media through the server. */
   private async requestRelay(c: Connection) {
     c.relayAt = Date.now();
     this.trace(c, "relay request");
-    await c.channel.send("relay", { sid: c.sid, ...(await relayRequest()) });
+    await c.channel.send("relay", { sid: c.sid, ...(await relayRequest(this.quality(c))) });
   }
 
   private async startRelay(c: Connection, ready: RelayReady) {
@@ -411,6 +426,7 @@ export class MonitorStation {
           [t("Status"), v.status === "live" ? t("live") : v.status === "connecting" ? t("connecting") : t("offline")],
           [t("Signaling server"), signalingState()],
           [t("Camera at the server"), yesNo(c.presence > 0)],
+          [t("Video quality"), qualityName(this.quality(c))],
           [t("Session"), c.sid || "—"],
           [t("Session length"), duration(c.helloAt)],
           [t("Paired"), new Date(v.pair.created).toLocaleString()],

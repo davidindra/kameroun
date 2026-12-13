@@ -3,6 +3,7 @@
  * the media relay. The dialog updates it each second.
  */
 import { t } from "./i18n";
+import type { QualityPreset } from "./quality";
 import { signaling } from "./signaling";
 import { dialog } from "./ui";
 import { h } from "./util";
@@ -157,4 +158,8 @@ export function techDialog(title: string, load: (rates: Rates) => Promise<Sectio
   void update();
   timer = setInterval(() => void update(), 1000);
   return close;
+}
+
+export function qualityName(preset: QualityPreset): string {
+  return preset === "high" ? t("High") : preset === "normal" ? t("Normal") : preset === "saver" ? t("Saver") : t("Sound only");
 }

@@ -2,6 +2,7 @@
  * Local storage of the device: the settings and the pairs. IndexedDB can keep CryptoKey
  * objects that are not extractable, thus the pair keys never exist as bytes in the page.
  */
+import type { QualityPreset } from "./quality";
 import { randomId } from "./util";
 
 export type Role = "camera" | "monitor";
@@ -16,6 +17,8 @@ export interface Pair {
   key: CryptoKey;
   safetyCode: string;
   created: number;
+  /** Monitor only: the video quality that the monitor asks for (see quality.ts). */
+  quality?: QualityPreset;
 }
 
 export interface Settings {
@@ -111,7 +114,7 @@ export async function savePair(pair: Pair): Promise<void> {
   changed();
 }
 
-export async function updatePair(channel: string, change: Partial<Pick<Pair, "peerName">>): Promise<void> {
+export async function updatePair(channel: string, change: Partial<Pick<Pair, "peerName" | "quality">>): Promise<void> {
   const p = await getPair(channel);
   if (!p) return;
   if (change.peerName !== undefined && change.peerName === p.peerName) return;

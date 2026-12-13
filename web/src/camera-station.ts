@@ -4,8 +4,9 @@
  */
 import { t } from "./i18n";
 import { CameraRelay, type RelayRequest } from "./relay";
-import { bytes, duration, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
-import { CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
+import { bytes, duration, kbps, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
+import { DEFAULT_QUALITY, isPreset, type QualityPreset } from "./quality";
+import { applyQuality, CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { cleanName } from "./pairing";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, updateSettings, type Pair } from "./store";
@@ -19,6 +20,7 @@ interface Session {
   audio: HTMLAudioElement;
   talking: boolean;
   started: number;
+  quality: QualityPreset;
 }
 
 export interface ViewerInfo {
@@ -29,7 +31,9 @@ export interface ViewerInfo {
   talking: boolean;
 }
 
-const VIDEO = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
+// Capture 1080p if the camera can do it (decision of David): a lower quality reduces the
+// frame rate and the bit rate, not the resolution.
+const VIDEO = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } };
 // No noise suppression: it can remove quiet sounds of the baby. Echo cancellation is
 // necessary because the camera also plays the voice of the parent.
 const AUDIO = { echoCancellation: true, noiseSuppression: false, autoGainControl: true };
@@ -237,6 +241,7 @@ export class CameraStation {
           [t("Path"), viewer?.path === "direct" ? t("direct (WebRTC)") : viewer?.path === "server" ? t("through the server (media relay)") : "—"],
           [t("Signaling server"), signalingState()],
           [t("Monitor at the server"), yesNo(!!viewer?.online)],
+          [t("Video quality"), s ? qualityName(s.quality) : "—"],
           [t("Session"), s?.sid ?? "—"],
           [t("Session length"), duration(s?.started ?? 0)],
           [t("Paired"), viewer ? new Date(viewer.pair.created).toLocaleString() : "—"],
@@ -272,6 +277,8 @@ export class CameraStation {
           [t("Codecs"), `${r.video}, ${r.audio}; ${t("talk")}: ${r.talk}`],
           [t("Resolution"), r.size || "—"],
           [t("Bit rate"), rates.rate("relay-out", r.bytesSent)],
+          [t("Allowed bit rate"), kbps(r.rate)],
+          [t("Encoder"), r.encoderBitrate ? `${kbps(r.encoderBitrate)}, ${r.encoderFps} fps` : t("paused")],
           [t("Received / sent"), `${bytes(r.bytesReceived)} / ${bytes(r.bytesSent)}`],
           [t("Sent frames"), String(r.framesSent)],
           [t("Dropped frames"), String(r.framesDropped)],
@@ -296,12 +303,13 @@ export class CameraStation {
     switch (m.k) {
       case "hello":
         if (typeof m.name === "string") await updatePair(channel, { peerName: cleanName(m.name) });
-        await this.startSession(channel, sid);
+        await this.startSession(channel, sid, isPreset(m.quality) ? m.quality : DEFAULT_QUALITY);
         break;
       case "answer":
         if (s?.pc && s.sid === sid && typeof m.sdp === "string" && s.pc.signalingState === "have-local-offer") {
           await s.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
           await s.queue?.flush();
+          await applyQuality(s.pc, s.quality);
         }
         break;
       case "ice":
@@ -323,7 +331,7 @@ export class CameraStation {
     }
   }
 
-  private async startSession(channel: string, sid: string) {
+  private async startSession(channel: string, sid: string, quality: QualityPreset) {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
     this.closeSession(channel);
@@ -335,7 +343,7 @@ export class CameraStation {
     // "sendrecv": the monitor can send the voice of the parent on the same transceiver.
     pc.addTransceiver(audio ?? "audio", { direction: "sendrecv", streams: [stream] });
     const dc = pc.createDataChannel("control", { negotiated: true, id: 0 });
-    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, started: Date.now() };
+    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, started: Date.now(), quality };
     s.audio.autoplay = true;
     this.sessions.set(channel, s);
 
@@ -376,12 +384,14 @@ export class CameraStation {
   private async startRelay(channel: string, sid: string, request: RelayRequest) {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
+    const quality = isPreset(request.quality) ? request.quality : DEFAULT_QUALITY;
     let s = this.sessions.get(channel);
     if (s?.sid !== sid) {
       this.closeSession(channel);
-      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false, started: Date.now() };
+      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false, started: Date.now(), quality };
       this.sessions.set(channel, s);
     }
+    s.quality = quality;
     const valid = Array.isArray(request.video) && Array.isArray(request.audio) && Array.isArray(request.talk);
     const ready = valid ? await this.relay.add(channel, sid, request) : null;
     if (!ready) {
@@ -407,6 +417,12 @@ export class CameraStation {
   private control(s: Session, msg: ControlMessage) {
     if (msg.type === "torch") void this.setTorch(!!msg.on);
     else if (msg.type === "switch") void this.switchCamera();
+    else if (msg.type === "quality" && isPreset(msg.preset)) {
+      s.quality = msg.preset;
+      if (s.pc) void applyQuality(s.pc, s.quality);
+      for (const [channel, x] of this.sessions) if (x === s) this.relay.setQuality(channel, s.quality);
+      this.onChange();
+    }
     else if (msg.type === "talk") {
       s.talking = !!msg.on;
       if (s.talking) void s.audio.play().catch(() => {});

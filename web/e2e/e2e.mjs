@@ -67,6 +67,16 @@ async function waitLive(page, ms = 30_000) {
   );
 }
 
+/** Opens "More" > "Video quality" on the monitor and selects a preset. */
+async function setQuality(preset) {
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="quality"]');
+  await mon.page.click('[data-testid="quality"]');
+  await mon.page.waitForSelector(`[data-testid="quality-${preset}"]`);
+  await mon.page.click(`[data-testid="quality-${preset}"]`);
+  check(true, `quality: ${preset}`);
+}
+
 /** Opens "More" > "Technical information" on the monitor, checks it, returns the log. */
 async function techInfo(shotName) {
   await mon.page.click('[data-testid="more"]');
@@ -119,6 +129,15 @@ try {
   check(true, "camera shows the connected monitor");
   const preview = await cam.page.$eval(".preview", (v) => ({ muted: v.muted, audio: v.srcObject?.getAudioTracks().length ?? -1 }));
   check(preview.muted && preview.audio === 0, "the camera preview does not play the microphone (no echo)");
+  const capture = await cam.page.$eval(".preview", (v) => `${v.videoWidth}x${v.videoHeight}`);
+  check(capture === "1920x1080", `the camera captures 1080p (${capture})`);
+  if (!noDirect) {
+    // WebRTC starts with a low bit rate estimate. With "maintain-resolution" the size stays 1080p.
+    await mon.page
+      .waitForFunction(() => document.querySelector(".tile video")?.videoHeight === 1080, { timeout: 15_000 })
+      .then(() => check(true, "the monitor shows 1080p (WebRTC)"))
+      .catch(async () => check(false, `the monitor shows 1080p (WebRTC): ${await mon.page.$eval(".tile video", (v) => v.videoHeight)}`));
+  }
   await shot(mon.page, "04-monitor-live");
   await shot(cam.page, "05-camera-live");
 
@@ -177,6 +196,20 @@ try {
     .catch(() => check(false, "the camera shows the server path"));
 
   await techInfo("09-monitor-tech-server");
+
+  step("video quality");
+  await setQuality("audio");
+  await mon.page.waitForFunction(() => !document.querySelector(".tile-status")?.hidden, { timeout: 5000 });
+  await new Promise((r) => setTimeout(r, 1000));
+  const a1 = await pixels();
+  await new Promise((r) => setTimeout(r, 1500));
+  check(a1 === (await pixels()), "sound only: no new video frames");
+  await setQuality("saver");
+  await new Promise((r) => setTimeout(r, 2500));
+  const s1 = await pixels();
+  await new Promise((r) => setTimeout(r, 1500));
+  check(s1 !== (await pixels()), `saver: the video plays again (${s1.split(":")[1]})`);
+  await setQuality("normal");
 
   step("unpair from the monitor");
   await mon.page.click('[data-testid="more"]');

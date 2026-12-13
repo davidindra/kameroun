@@ -3,6 +3,7 @@ import { t } from "./i18n";
 import { icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
 import { updateSettings, type Pair } from "./store";
+import { DEFAULT_QUALITY, QUALITY_PRESETS, type QualityPreset } from "./quality";
 import { techDialog } from "./tech";
 import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, popupMenu, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
 import { h, svg } from "./util";
@@ -195,7 +196,10 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     tile.name.textContent = view.pair.peerName || t("Camera");
     tile.path.textContent = view.status === "live" ? (view.path === "server" ? t("Encrypted, through the server") : t("Encrypted, direct")) : t("Encrypted");
     tile.status.textContent = view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : "";
-    tile.status.hidden = view.status === "live";
+    const audioOnly = view.pair.quality === "audio";
+    if (view.status === "live" && audioOnly) tile.status.textContent = t("Sound only");
+    tile.status.hidden = view.status === "live" && !audioOnly;
+    tile.el.classList.toggle("audio-only", audioOnly);
 
     const tracks = view.stream?.getTracks().length ?? 0;
     if (view.stream !== tile.stream || tracks !== tile.tracks) {
@@ -269,6 +273,45 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   frame = requestAnimationFrame(loop);
   ctx.cleanup(() => cancelAnimationFrame(frame));
 
+  function qualityDialog(channel: string) {
+    const view = station.cameras().find((v) => v.pair.channel === channel);
+    if (!view) return;
+    const current = view.pair.quality ?? DEFAULT_QUALITY;
+    const options: Record<QualityPreset, [string, string]> = {
+      high: [t("High"), t("1080p, up to 30 frames each second. Uses the most data and battery.")],
+      normal: [t("Normal"), t("1080p, up to 20 frames each second.")],
+      saver: [t("Saver"), t("1080p, up to 8 frames each second. Uses less data and battery.")],
+      audio: [t("Sound only"), t("No video. Good for the night.")],
+    };
+    const close = dialog(
+      h(
+        "div",
+        { class: "stack" },
+        h("h2", {}, t("Video quality")),
+        h("p", { class: "muted small" }, t("If the connection is slow, Kameroun reduces the frame rate first and keeps the resolution.")),
+        h(
+          "div",
+          { class: "choices" },
+          ...QUALITY_PRESETS.map((preset) =>
+            h(
+              "button",
+              {
+                class: `choice ${preset === current ? "selected" : ""}`,
+                "data-testid": `quality-${preset}`,
+                onclick: async () => {
+                  close();
+                  await station.setQuality(channel, preset);
+                },
+              },
+              h("strong", {}, options[preset][0]),
+              h("span", { class: "muted small" }, options[preset][1]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   function cameraMenu(anchor: HTMLElement, channel: string) {
     const view = station.cameras().find((v) => v.pair.channel === channel);
     if (!view) return;
@@ -280,6 +323,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
         testid: "tech-info",
         action: () => techDialog(name, (rates) => station.techInfo(channel, rates), () => station.connectionLog(channel)),
       },
+      { label: t("Video quality"), icon: icons.camera, testid: "quality", action: () => qualityDialog(channel) },
       { label: t("Safety code"), icon: icons.lock, action: () => dialog(h("div", { class: "stack" }, h("h2", {}, name), safetyCodeBlock(view.pair))) },
       {
         label: t("Remove the pairing"),

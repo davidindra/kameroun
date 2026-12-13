@@ -1,19 +1,28 @@
 /**
- * Video for the media relay. The camera draws the camera image into a canvas 15 times each
- * second and encodes it with WebCodecs (H.264, else VP8). The monitor decodes the frames
+ * Video for the media relay. The camera draws the camera image into a canvas and encodes it
+ * with WebCodecs (H.264, else VP8). The target (bit rate, frame rate, maximum height) comes
+ * from the quality preset and the bit rate adaptation (see quality.ts). The monitor decodes the frames
  * into a canvas. Thus no browser media pipeline is necessary, and the server relays only
  * encrypted frames.
  */
 
-const CANDIDATES = ["avc1.42001f", "vp8"];
-const FPS = 15;
-const MAX_WIDTH = 960;
-const BITRATE = 700_000;
+import type { VideoTarget } from "./quality";
+
+/** H.264 baseline level 4.0 (1080p), else VP8. */
+const CANDIDATES = ["avc1.420028", "vp8"];
+const DEFAULT_TARGET: VideoTarget = { bitrate: 900_000, fps: 20, height: 1080 };
 /** A key frame each 4 seconds, thus a monitor recovers fast after a lost frame. */
 const KEY_INTERVAL_MS = 4000;
 
-function encoderConfig(codec: string, width: number, height: number): VideoEncoderConfig {
-  const config: VideoEncoderConfig = { codec, width, height, bitrate: BITRATE, framerate: FPS, latencyMode: "realtime" };
+function encoderConfig(codec: string, width: number, height: number, target = DEFAULT_TARGET): VideoEncoderConfig {
+  const config: VideoEncoderConfig = {
+    codec,
+    width,
+    height,
+    bitrate: target.bitrate,
+    framerate: Math.max(1, target.fps),
+    latencyMode: "realtime",
+  };
   // Annex B puts the codec parameters into each key frame: the decoder needs no description.
   if (codec.startsWith("avc1")) config.avc = { format: "annexb" };
   return config;
@@ -24,7 +33,7 @@ export async function videoEncodeCodecs(): Promise<string[]> {
   const out: string[] = [];
   for (const codec of CANDIDATES) {
     try {
-      if ((await VideoEncoder.isConfigSupported(encoderConfig(codec, 640, 360))).supported) out.push(codec);
+      if ((await VideoEncoder.isConfigSupported(encoderConfig(codec, 1920, 1080))).supported) out.push(codec);
     } catch {
       // Not supported.
     }
@@ -60,6 +69,8 @@ export class VideoCapture {
   encoded = 0;
   private keyRequested = true;
   private lastKey = 0;
+  private target = DEFAULT_TARGET;
+  private configured = "";
 
   constructor(
     readonly codec: string,
@@ -80,7 +91,36 @@ export class VideoCapture {
   }
 
   start() {
-    this.timer ??= setInterval(() => this.tick(), 1000 / FPS);
+    if (this.timer || this.target.fps <= 0) return;
+    this.timer = setInterval(() => this.tick(), 1000 / this.target.fps);
+  }
+
+  /** Stops the encoding but keeps the capture (for example when all monitors want sound only). */
+  pause() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  get running(): boolean {
+    return this.timer !== null;
+  }
+
+  get bitrate(): number {
+    return this.target.bitrate;
+  }
+
+  get fps(): number {
+    return this.target.fps;
+  }
+
+  /** Sets a new target. The encoder changes at the next frame. */
+  setTarget(target: VideoTarget) {
+    const fpsChanged = target.fps !== this.target.fps;
+    this.target = target;
+    if (fpsChanged && this.timer) {
+      this.pause();
+      this.start();
+    }
   }
 
   requestKeyFrame() {
@@ -90,12 +130,20 @@ export class VideoCapture {
   private tick() {
     const v = this.video;
     if (v.readyState < 2 || !v.videoWidth) return;
-    const scale = Math.min(1, MAX_WIDTH / v.videoWidth);
+    // The target height applies to the short side, thus a portrait image also keeps 1080p.
+    const scale = Math.min(1, this.target.height / Math.min(v.videoWidth, v.videoHeight));
     // H.264 needs even dimensions.
     const width = Math.round((v.videoWidth * scale) / 2) * 2;
     const height = Math.round((v.videoHeight * scale) / 2) * 2;
     const size = `${width}x${height}`;
-    if (size !== this.size || !this.encoder || this.encoder.state === "closed") this.configure(width, height, size);
+    const config = `${size}/${this.target.bitrate}/${this.target.fps}`;
+    if (!this.encoder || this.encoder.state === "closed" || size !== this.size) this.configure(width, height, size);
+    else if (config !== this.configured) {
+      // A new bit rate or frame rate: configure the same encoder again.
+      this.encoder.configure(encoderConfig(this.codec, width, height, this.target));
+      this.configured = config;
+      this.keyRequested = true;
+    }
     const encoder = this.encoder!;
     // Skip a frame if the encoder is slow: a delay is worse than a lower frame rate.
     if (encoder.encodeQueueSize > 2) return;
@@ -128,7 +176,8 @@ export class VideoCapture {
         this.size = "";
       },
     });
-    this.encoder.configure(encoderConfig(this.codec, width, height));
+    this.encoder.configure(encoderConfig(this.codec, width, height, this.target));
+    this.configured = `${size}/${this.target.bitrate}/${this.target.fps}`;
     this.keyRequested = true;
   }
 

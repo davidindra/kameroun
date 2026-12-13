@@ -48,9 +48,10 @@ Requirements:
 - **HTTPS.** Browsers give the camera and the microphone only to a secure site. Put a reverse
   proxy with TLS in front of port 8080. The proxy must forward WebSocket connections (`/ws`
   and `/media`).
-- **Bandwidth.** A monitor that uses the media relay gets approximately 0.8 Mbit/s through the
-  server (video 960 x 540 at 15 frames each second, and Opus sound). The server sends the
-  same data to the monitor that it receives from the camera.
+- **Bandwidth.** A monitor that uses the media relay gets a maximum of 3 Mbit/s ("high"),
+  1.5 Mbit/s ("normal", the default) or 0.5 Mbit/s ("saver") through the server, with 1080p
+  video and Opus sound. On a slow connection the bit rate goes down automatically. The server
+  sends the same data to the monitor that it receives from the camera.
 
 ### Configuration
 
