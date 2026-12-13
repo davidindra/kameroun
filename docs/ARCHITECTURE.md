@@ -98,7 +98,9 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
   (`sendonly`) and the sound (`sendrecv`, the monitor can send the voice of the parent on it).
 - WebRTC has no STUN or TURN server. Thus it connects only when the devices can reach each
   other directly: in the same network, or with IPv6 without a firewall.
-- If WebRTC is not connected after 3 s, or it failed, the monitor sends `relay`. The camera
+- If WebRTC is not connected 3 s after the offer (8 s after the hello if no offer arrives),
+  or it failed, the monitor sends `relay`. The time starts at the offer, because the camera
+  can need some seconds to start the capture. The camera
   answers with `relay-ready`, and both devices open a WebSocket to `/media?ch=<channel>`.
   If WebRTC connects later, the monitor sends `relay-stop` and uses WebRTC.
 - "Push to talk" with WebRTC: the monitor sets its audio transceiver to `sendrecv`, puts a

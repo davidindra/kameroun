@@ -39,6 +39,8 @@ interface Connection {
   queue: CandidateQueue | null;
   /** The time of the last "hello". */
   helloAt: number;
+  /** The time of the offer of the session, 0 before it arrives. */
+  offerAt: number;
   /** The time when the connection became "disconnected". */
   lostAt: number;
   mic: MediaStreamTrack | null;
@@ -47,8 +49,14 @@ interface Connection {
   relayAt: number;
 }
 
-/** Use the media relay if WebRTC does not connect in this time. */
+/**
+ * Use the media relay if WebRTC does not connect in this time after the offer. In the same
+ * network, ICE connects in less than 1 s. The time starts at the offer, not at the hello: the
+ * camera can need some seconds to start the capture (power saving, the first start).
+ */
 const RELAY_AFTER_MS = 3_000;
+/** Use the media relay if no offer arrives in this time after the hello. */
+const OFFER_TIMEOUT_MS = 8_000;
 /** Start a new session if nothing works after this time. */
 const CONNECT_TIMEOUT_MS = 20_000;
 const DISCONNECT_GRACE_MS = 4_000;
@@ -112,7 +120,7 @@ export class MonitorStation {
         pair, status: "offline", stream: null, state: {}, path: null, talking: false, log: [], relayCanvas: null, relayAudio: null,
       };
       const c: Connection = {
-        view, presence: 0, sid: "", pc: null, dc: null, queue: null, helloAt: 0, lostAt: 0, mic: null, relay: null, relayAt: 0,
+        view, presence: 0, sid: "", pc: null, dc: null, queue: null, helloAt: 0, offerAt: 0, lostAt: 0, mic: null, relay: null, relayAt: 0,
         channel: new SecureChannel(pair, this.deviceId, {
           onMessage: (m) => void this.receive(c, m),
           onPresence: (n) => {
@@ -135,8 +143,10 @@ export class MonitorStation {
     this.closeRelay(c);
     c.sid = randomId(9);
     c.helloAt = Date.now();
+    c.offerAt = 0;
     c.lostAt = 0;
-    c.view.log = [];
+    // Keep the log of the sessions before: the cause of a slow start can be there.
+    if (c.view.log.length) c.view.log.push(`--- ${t("new session")} ${new Date().toLocaleTimeString()} ---`);
     if (forceServer) {
       await this.requestRelay(c);
     } else {
@@ -171,9 +181,9 @@ export class MonitorStation {
   }
 
   /** Asks the camera to send the media through the server. */
-  private async requestRelay(c: Connection) {
+  private async requestRelay(c: Connection, reason = "") {
     c.relayAt = Date.now();
-    this.trace(c, "relay request");
+    this.trace(c, `relay request${reason ? ` (${reason})` : ""}`);
     await c.channel.send("relay", { sid: c.sid, ...(await relayRequest(this.quality(c))) });
   }
 
@@ -217,7 +227,7 @@ export class MonitorStation {
   /** Adds a step to the connection log, with the time since the "hello". */
   private trace(c: Connection, text: string) {
     c.view.log.push(`${((Date.now() - c.helloAt) / 1000).toFixed(2)} s  ${text}`);
-    if (c.view.log.length > 60) c.view.log.shift();
+    while (c.view.log.length > 200) c.view.log.shift();
   }
 
   private watchdog() {
@@ -243,9 +253,13 @@ export class MonitorStation {
       if (c.relay && now - c.relayAt > RELAY_STALL_MS && c.relay.lastMedia > 0) {
         this.trace(c, "relay stalled");
         void this.hello(c);
-      } else if (!c.relayAt && (state === "failed" || lost || now - c.helloAt > RELAY_AFTER_MS)) {
+      } else if (
+        !c.relayAt &&
+        (state === "failed" || lost || (c.offerAt ? now - c.offerAt > RELAY_AFTER_MS : now - c.helloAt > OFFER_TIMEOUT_MS))
+      ) {
         // WebRTC does not work (yet): use the relay. WebRTC can still connect later.
-        void this.requestRelay(c);
+        const reason = state === "failed" ? "WebRTC failed" : lost ? "WebRTC lost" : c.offerAt ? "no WebRTC connection" : "no offer";
+        void this.requestRelay(c, reason);
       } else if (now - c.helloAt > CONNECT_TIMEOUT_MS) {
         this.trace(c, "timeout");
         void this.hello(c);
@@ -269,6 +283,7 @@ export class MonitorStation {
     switch (m.k) {
       case "offer":
         if (m.sid !== c.sid || typeof m.sdp !== "string") return;
+        c.offerAt = Date.now();
         this.trace(c, "offer");
         if (typeof m.name === "string") await updatePair(c.view.pair.channel, { peerName: cleanName(m.name) });
         await this.answer(c, m.sdp);
