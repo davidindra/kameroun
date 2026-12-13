@@ -26,6 +26,15 @@ export const LIMITS: Record<QualityPreset, QualityLimits> = {
   audio: { fps: 0, webrtcMax: 0, relayMax: 0, video: false },
 };
 
+/** The maximum resolution (the short side of the image). The monitor selects it for each camera. */
+export const MAX_HEIGHTS = [1080, 720, 480] as const;
+export type MaxHeight = (typeof MAX_HEIGHTS)[number];
+export const DEFAULT_HEIGHT: MaxHeight = 1080;
+
+export function isMaxHeight(v: unknown): v is MaxHeight {
+  return typeof v === "number" && (MAX_HEIGHTS as readonly number[]).includes(v);
+}
+
 export function isPreset(v: unknown): v is QualityPreset {
   return typeof v === "string" && (QUALITY_PRESETS as string[]).includes(v);
 }
@@ -46,14 +55,14 @@ export const RELAY_MIN_BITRATE = 120_000;
  * stays 1080p down to 300 kbit/s; below that, 1080p has too few bits for each frame.
  * The frame rate goes down first.
  */
-export function relayTarget(preset: QualityPreset, bitrate: number): VideoTarget {
+export function relayTarget(preset: QualityPreset, bitrate: number, maxHeight: MaxHeight = DEFAULT_HEIGHT): VideoTarget {
   const limits = LIMITS[preset];
   const ratio = bitrate / limits.relayMax;
   let fps = limits.fps;
   if (ratio < 0.25) fps = Math.min(fps, 5);
   else if (ratio < 0.5) fps = Math.max(5, Math.round(fps / 2));
   const height = bitrate >= 300_000 ? 1080 : bitrate >= 180_000 ? 720 : 540;
-  return { bitrate: Math.round(bitrate), fps, height };
+  return { bitrate: Math.round(bitrate), fps, height: Math.min(height, maxHeight) };
 }
 
 /**

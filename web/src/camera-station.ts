@@ -5,7 +5,7 @@
 import { t } from "./i18n";
 import { CameraRelay, type RelayRequest } from "./relay";
 import { batteryText, bytes, duration, kbps, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
-import { DEFAULT_QUALITY, isPreset, type QualityPreset } from "./quality";
+import { DEFAULT_HEIGHT, DEFAULT_QUALITY, isMaxHeight, isPreset, type MaxHeight, type QualityPreset } from "./quality";
 import { applyQuality, CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { cleanName } from "./pairing";
@@ -21,6 +21,7 @@ interface Session {
   talking: boolean;
   started: number;
   quality: QualityPreset;
+  maxHeight: MaxHeight;
 }
 
 export interface ViewerInfo {
@@ -186,6 +187,8 @@ export class CameraStation {
         const kind = t.receiver.track.kind;
         void t.sender.replaceTrack(kind === "video" ? video : audio).catch(() => {});
       }
+      // A different camera can have a different size: calculate the scale again.
+      if (s.pc) void applyQuality(s.pc, s.quality, s.maxHeight);
     }
     this.relay.setStream(stream);
     this.onChange();
@@ -343,7 +346,7 @@ export class CameraStation {
           [t("Path"), viewer?.path === "direct" ? t("direct (WebRTC)") : viewer?.path === "server" ? t("through the server (media relay)") : "—"],
           [t("Signaling server"), signalingState()],
           [t("Monitor at the server"), yesNo(!!viewer?.online)],
-          [t("Video quality"), s ? qualityName(s.quality) : "—"],
+          [t("Video quality"), s ? `${qualityName(s.quality)}, ${t("maximum {0}p", s.maxHeight)}` : "—"],
           [t("Session"), s?.sid ?? "—"],
           [t("Session length"), duration(s?.started ?? 0)],
           [t("Paired"), viewer ? new Date(viewer.pair.created).toLocaleString() : "—"],
@@ -406,13 +409,13 @@ export class CameraStation {
     switch (m.k) {
       case "hello":
         if (typeof m.name === "string") await updatePair(channel, { peerName: cleanName(m.name) });
-        await this.startSession(channel, sid, isPreset(m.quality) ? m.quality : DEFAULT_QUALITY);
+        await this.startSession(channel, sid, isPreset(m.quality) ? m.quality : DEFAULT_QUALITY, isMaxHeight(m.height) ? m.height : DEFAULT_HEIGHT);
         break;
       case "answer":
         if (s?.pc && s.sid === sid && typeof m.sdp === "string" && s.pc.signalingState === "have-local-offer") {
           await s.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
           await s.queue?.flush();
-          await applyQuality(s.pc, s.quality);
+          await applyQuality(s.pc, s.quality, s.maxHeight);
         }
         break;
       case "ice":
@@ -434,7 +437,7 @@ export class CameraStation {
     }
   }
 
-  private async startSession(channel: string, sid: string, quality: QualityPreset) {
+  private async startSession(channel: string, sid: string, quality: QualityPreset, maxHeight: MaxHeight) {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
     await this.ensureCapture().catch((e) => console.warn("kameroun: capture failed", e));
@@ -447,7 +450,7 @@ export class CameraStation {
     // "sendrecv": the monitor can send the voice of the parent on the same transceiver.
     pc.addTransceiver(audio ?? "audio", { direction: "sendrecv", streams: [stream] });
     const dc = pc.createDataChannel("control", { negotiated: true, id: 0 });
-    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, started: Date.now(), quality };
+    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, started: Date.now(), quality, maxHeight };
     s.audio.autoplay = true;
     this.sessions.set(channel, s);
 
@@ -493,10 +496,11 @@ export class CameraStation {
     let s = this.sessions.get(channel);
     if (s?.sid !== sid) {
       this.closeSession(channel);
-      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false, started: Date.now(), quality };
+      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false, started: Date.now(), quality, maxHeight: DEFAULT_HEIGHT };
       this.sessions.set(channel, s);
     }
     s.quality = quality;
+    s.maxHeight = isMaxHeight(request.height) ? request.height : DEFAULT_HEIGHT;
     const valid = Array.isArray(request.video) && Array.isArray(request.audio) && Array.isArray(request.talk);
     const ready = valid ? await this.relay.add(channel, sid, request) : null;
     if (!ready) {
@@ -525,8 +529,9 @@ export class CameraStation {
     else if (msg.type === "get-state") this.sendState(s);
     else if (msg.type === "quality" && isPreset(msg.preset)) {
       s.quality = msg.preset;
-      if (s.pc) void applyQuality(s.pc, s.quality);
-      for (const [channel, x] of this.sessions) if (x === s) this.relay.setQuality(channel, s.quality);
+      if (isMaxHeight(msg.height)) s.maxHeight = msg.height;
+      if (s.pc) void applyQuality(s.pc, s.quality, s.maxHeight);
+      for (const [channel, x] of this.sessions) if (x === s) this.relay.setQuality(channel, s.quality, s.maxHeight);
       this.onChange();
     }
     else if (msg.type === "talk") {

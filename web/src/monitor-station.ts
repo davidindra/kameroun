@@ -6,7 +6,7 @@ import { cleanName } from "./pairing";
 import { t } from "./i18n";
 import { MonitorRelay, relayRequest, type RelayReady } from "./relay";
 import { age, batteryText, bytes, duration, qualityName, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
-import { DEFAULT_QUALITY, type QualityPreset } from "./quality";
+import { DEFAULT_HEIGHT, DEFAULT_QUALITY, type MaxHeight, type QualityPreset } from "./quality";
 import { CandidateQueue, forceServer, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, type Pair } from "./store";
@@ -152,7 +152,7 @@ export class MonitorStation {
     } else {
       this.trace(c, "hello");
       const s = await getSettings();
-      await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "", quality: this.quality(c) });
+      await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "", quality: this.quality(c), height: this.maxHeight(c) });
     }
     this.updateStatus(c);
   }
@@ -161,13 +161,19 @@ export class MonitorStation {
     return c.view.pair.quality ?? DEFAULT_QUALITY;
   }
 
-  /** Saves the quality for a camera and tells the camera. */
-  async setQuality(channel: string, preset: QualityPreset) {
+  private maxHeight(c: Connection): MaxHeight {
+    return c.view.pair.maxHeight ?? DEFAULT_HEIGHT;
+  }
+
+  /** Saves the quality and the maximum resolution for a camera and tells the camera. */
+  async setQuality(channel: string, change: { preset?: QualityPreset; height?: MaxHeight }) {
     const c = this.connections.get(channel);
     if (!c) return;
-    c.view.pair = { ...c.view.pair, quality: preset };
-    await updatePair(channel, { quality: preset });
-    this.send(channel, { type: "quality", preset });
+    const preset = change.preset ?? this.quality(c);
+    const height = change.height ?? this.maxHeight(c);
+    c.view.pair = { ...c.view.pair, quality: preset, maxHeight: height };
+    await updatePair(channel, { quality: preset, maxHeight: height });
+    this.send(channel, { type: "quality", preset, height });
     this.onChange();
   }
 
@@ -184,7 +190,7 @@ export class MonitorStation {
   private async requestRelay(c: Connection, reason = "") {
     c.relayAt = Date.now();
     this.trace(c, `relay request${reason ? ` (${reason})` : ""}`);
-    await c.channel.send("relay", { sid: c.sid, ...(await relayRequest(this.quality(c))) });
+    await c.channel.send("relay", { sid: c.sid, ...(await relayRequest(this.quality(c), this.maxHeight(c))) });
   }
 
   private async startRelay(c: Connection, ready: RelayReady) {
@@ -452,7 +458,7 @@ export class MonitorStation {
           [t("Signaling server"), signalingState()],
           [t("Camera at the server"), yesNo(c.presence > 0)],
           [t("Battery of the camera"), batteryText(v.state.battery)],
-          [t("Video quality"), qualityName(this.quality(c))],
+          [t("Video quality"), `${qualityName(this.quality(c))}, ${t("maximum {0}p", this.maxHeight(c))}`],
           [t("Session"), c.sid || "—"],
           [t("Session length"), duration(c.helloAt)],
           [t("Paired"), new Date(v.pair.created).toLocaleString()],

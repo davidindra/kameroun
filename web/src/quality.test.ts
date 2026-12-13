@@ -9,6 +9,11 @@ describe("quality", () => {
     expect(relayTarget("saver", 400_000)).toMatchObject({ height: 1080, fps: 8 });
   });
 
+  it("keeps the maximum resolution of the monitor", () => {
+    expect(relayTarget("normal", LIMITS.normal.relayMax, 720).height).toBe(720);
+    expect(relayTarget("normal", 200_000, 480).height).toBe(480);
+  });
+
   it("reduces the resolution only at a very low bit rate", () => {
     expect(relayTarget("normal", 200_000).height).toBe(720);
     expect(relayTarget("normal", 130_000).height).toBe(540);

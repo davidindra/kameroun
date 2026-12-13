@@ -78,11 +78,11 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
 
 | kind | from | fields | meaning |
 |---|---|---|---|
-| `hello` | monitor | `sid`, `name`, `quality` | start a new session |
+| `hello` | monitor | `sid`, `name`, `quality`, `height` | start a new session |
 | `offer` | camera | `sid`, `sdp`, `name` | the SDP offer of the camera |
 | `answer` | monitor | `sid`, `sdp` | the SDP answer |
 | `ice` | both | `sid`, `c` | one ICE candidate |
-| `relay` | monitor | `sid`, `video[]`, `audio[]`, `talk[]`, `quality` | use the media relay; the codecs that the monitor can decode (and encode for talk) |
+| `relay` | monitor | `sid`, `video[]`, `audio[]`, `talk[]`, `quality`, `height` | use the media relay; the codecs that the monitor can decode (and encode for talk) |
 | `relay-ready` | camera | `sid`, `key`, `video`, `audio`, `talk` | the selected codecs and the session key of the media relay |
 | `relay-fail` | camera | `sid`, `reason` | the camera cannot use the media relay (no common codec) |
 | `relay-stop` | monitor | `sid` | WebRTC works now; stop the media relay |
@@ -125,6 +125,11 @@ the preset in `hello`, in `relay` and, after a change, in a control message `qua
 | `normal` (default) | 20 | 2.5 Mbit/s | 1.5 Mbit/s |
 | `saver` | 8 | 0.6 Mbit/s | 0.5 Mbit/s |
 | `audio` | no video | | |
+
+The monitor also selects a maximum resolution for each camera: 1080p (default), 720p or
+480p (the short side of the image). It sends it as `height` with the preset. WebRTC uses
+`scaleResolutionDownBy`; the relay encoder scales the image (the lowest value of all
+monitors on the relay).
 
 The camera captures 1080p if the camera can do it. All presets with video keep this
 resolution (decision of David, 2026-12-13): a lower quality and a slow network reduce the

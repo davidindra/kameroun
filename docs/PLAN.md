@@ -72,6 +72,7 @@ phones are in progress. Phase 2 (Android) has not started.
       preset), full screen, keep the screen on, "More" (cameras, add a camera, torch, switch
       camera, technical information, safety code, remove the pairing). Camera: torch, switch
       camera, black screen, full screen, "More" (monitors, add a monitor, name).
+- [x] Maximum resolution for each camera (1080p, 720p, 480p) in the quality menu.
 - [x] Video quality: 1080p capture, presets high / normal / saver / sound only for each camera
       (monitor menu), WebRTC keeps the resolution and reduces the frame rate, bit rate
       adaptation of the media relay. Not tested yet: the adaptation on a real slow network

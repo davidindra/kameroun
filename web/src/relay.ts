@@ -10,7 +10,7 @@
 import { AudioCapture, AudioPlayback, audioDecodeCodecs, audioEncodeCodecs, pickAudioCodec, type AudioCodec } from "./audio-codec";
 import { Direction, FrameOpener, FrameSealer, importMediaKey, Kind, newMediaKey, type Frame } from "./media-frames";
 import { MediaSocket } from "./media-socket";
-import { DEFAULT_QUALITY, isPreset, LIMITS, RelayRate, relayTarget, type QualityPreset } from "./quality";
+import { DEFAULT_HEIGHT, DEFAULT_QUALITY, isMaxHeight, isPreset, LIMITS, RelayRate, relayTarget, type MaxHeight, type QualityPreset } from "./quality";
 import type { ControlMessage } from "./rtc";
 import { VideoCapture, VideoPlayback, videoDecodeCodecs, videoEncodeCodecs } from "./video-codec";
 
@@ -19,6 +19,7 @@ export interface RelayRequest {
   audio: AudioCodec[];
   talk: AudioCodec[];
   quality?: QualityPreset;
+  height?: MaxHeight;
 }
 
 export interface RelayReady {
@@ -117,6 +118,7 @@ interface CameraViewer {
   talk: AudioPlayback | null;
   started: number;
   quality: QualityPreset;
+  maxHeight: MaxHeight;
   rate: RelayRate;
   /** Counters at the last adaptation step. */
   lastDropped: number;
@@ -231,6 +233,7 @@ export class CameraRelay {
       talk: null,
       started: Date.now(),
       quality,
+      maxHeight: isMaxHeight(request.height) ? request.height : DEFAULT_HEIGHT,
       rate: new RelayRate(quality),
       lastDropped: 0,
       keyRequests: 0,
@@ -260,9 +263,10 @@ export class CameraRelay {
   }
 
   /** The monitor selected a different quality. */
-  setQuality(channel: string, quality: QualityPreset) {
+  setQuality(channel: string, quality: QualityPreset, maxHeight: MaxHeight) {
     const v = this.viewers.get(channel);
-    if (!v || v.quality === quality) return;
+    if (!v || (v.quality === quality && v.maxHeight === maxHeight)) return;
+    v.maxHeight = maxHeight;
     v.quality = quality;
     v.rate.setPreset(quality);
     v.needKey = true;
@@ -297,12 +301,13 @@ export class CameraRelay {
     if (!this.video) return;
     const targets = [...this.viewers.values()]
       .filter((v) => LIMITS[v.quality].video)
-      .map((v) => relayTarget(v.quality, v.rate.rate));
+      .map((v) => relayTarget(v.quality, v.rate.rate, v.maxHeight));
     if (!targets.length) {
       this.video.pause();
       return;
     }
-    const target = targets.reduce((a, b) => (b.bitrate < a.bitrate ? b : a));
+    // The lowest bit rate and the lowest resolution of all monitors on the relay.
+    const target = { ...targets.reduce((a, b) => (b.bitrate < a.bitrate ? b : a)), height: Math.min(...targets.map((x) => x.height)) };
     this.video.setTarget(target);
     this.video.start();
   }
@@ -417,8 +422,8 @@ export class CameraRelay {
 }
 
 /** What the monitor can decode and encode, for the "relay" request. */
-export async function relayRequest(quality: QualityPreset): Promise<RelayRequest> {
-  return { video: await videoDecodeCodecs(), audio: await audioDecodeCodecs(), talk: await audioEncodeCodecs(), quality };
+export async function relayRequest(quality: QualityPreset, height: MaxHeight): Promise<RelayRequest> {
+  return { video: await videoDecodeCodecs(), audio: await audioDecodeCodecs(), talk: await audioEncodeCodecs(), quality, height };
 }
 
 /** The monitor side of one relay session. */

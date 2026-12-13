@@ -100,6 +100,13 @@ async function waitLive(page, ms = 30_000) {
   );
 }
 
+/** Opens the quality menu on the monitor and selects a maximum resolution. */
+async function setResolution(height) {
+  await mon.page.click('[data-testid="quality"]');
+  await mon.page.waitForSelector(`[data-testid="res-${height}"]`);
+  await mon.page.click(`[data-testid="res-${height}"]`);
+}
+
 /** Opens the quality menu on the monitor and selects a preset. */
 async function setQuality(preset) {
   await mon.page.click('[data-testid="quality"]');
@@ -190,6 +197,14 @@ try {
   await mon.page.waitForSelector('[data-testid="quality-normal"]');
   await shot(mon.page, "04c-monitor-quality-menu");
   await mon.page.keyboard.press("Escape");
+  if (!noDirect) {
+    await setResolution(720);
+    await mon.page
+      .waitForFunction(() => document.querySelector(".tile video")?.videoHeight === 720, { timeout: 15_000 })
+      .then(() => check(true, "maximum resolution 720p (WebRTC)"))
+      .catch(async () => check(false, `maximum resolution 720p (WebRTC): ${await mon.page.$eval(".tile video", (v) => v.videoHeight)}`));
+    await setResolution(1080);
+  }
   await mon.page.click('[data-testid="more"]');
   await mon.page.waitForSelector('[data-testid="tech-info"]');
   await shot(mon.page, "04d-monitor-more-menu");
@@ -282,6 +297,12 @@ try {
   await new Promise((r) => setTimeout(r, 1500));
   check(s1 !== (await pixels()), `saver: the video plays again (${s1.split(":")[1]})`);
   await setQuality("normal");
+  await setResolution(480);
+  await mon.page
+    .waitForFunction(() => document.querySelector(".relay-canvas")?.height === 480, { timeout: 15_000 })
+    .then(() => check(true, "maximum resolution 480p (relay)"))
+    .catch(async () => check(false, `maximum resolution 480p (relay): ${await mon.page.$eval(".relay-canvas", (c) => c.height)}`));
+  await setResolution(1080);
 
   step("sound alert");
   const level = await mon.page.$eval(".meter-bar", (e) => e.style.width);

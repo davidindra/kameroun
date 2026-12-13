@@ -1,5 +1,5 @@
 /** WebRTC helpers that the camera and the monitor share. */
-import { LIMITS, type QualityPreset } from "./quality";
+import { DEFAULT_HEIGHT, LIMITS, type MaxHeight, type QualityPreset } from "./quality";
 
 /**
  * The WebRTC configuration. Kameroun uses no STUN or TURN server: WebRTC connects directly
@@ -59,14 +59,14 @@ export type ControlMessage =
   /** The monitor asks for the camera state (the relay socket of the monitor is open now). */
   | { type: "get-state" }
   /** The monitor selected a different video quality (see quality.ts). */
-  | { type: "quality"; preset: QualityPreset };
+  | { type: "quality"; preset: QualityPreset; height?: MaxHeight };
 
 /**
  * Applies a quality preset to the video sender of a WebRTC connection. WebRTC adapts the bit
  * rate itself. "maintain-resolution" tells it to keep 1080p and to reduce the frame rate when
  * the network or the processor is too slow.
  */
-export async function applyQuality(pc: RTCPeerConnection, preset: QualityPreset) {
+export async function applyQuality(pc: RTCPeerConnection, preset: QualityPreset, maxHeight: MaxHeight = DEFAULT_HEIGHT) {
   const sender = pc.getSenders().find((x) => x.track?.kind === "video");
   if (!sender) return;
   const limits = LIMITS[preset];
@@ -78,7 +78,10 @@ export async function applyQuality(pc: RTCPeerConnection, preset: QualityPreset)
   if (limits.video) {
     e.maxBitrate = limits.webrtcMax;
     e.maxFramerate = limits.fps;
-    e.scaleResolutionDownBy = 1;
+    // The maximum resolution applies to the short side, thus portrait and landscape are the same.
+    const settings = sender.track?.getSettings();
+    const short = settings?.width && settings.height ? Math.min(settings.width, settings.height) : maxHeight;
+    e.scaleResolutionDownBy = Math.max(1, short / maxHeight);
   }
   try {
     await sender.setParameters(params);

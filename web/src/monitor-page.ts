@@ -5,7 +5,7 @@
 import { t } from "./i18n";
 import { barsIcon, batteryIcon, icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
-import { DEFAULT_QUALITY, QUALITY_PRESETS, type QualityPreset } from "./quality";
+import { DEFAULT_HEIGHT, DEFAULT_QUALITY, MAX_HEIGHTS, QUALITY_PRESETS, type QualityPreset } from "./quality";
 import { ALERT_LEVELS, DEFAULT_ALERT, meterPosition, rmsDb, SAMPLE_MS, SoundDetector, THRESHOLD_DB, type AlertLevel } from "./sound-alert";
 import { getSettings, updateSettings, type Pair } from "./store";
 import { techDialog } from "./tech";
@@ -235,10 +235,11 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     const v = current();
     if (!v) return;
     const now = v.pair.quality ?? DEFAULT_QUALITY;
+    const height = v.pair.maxHeight ?? DEFAULT_HEIGHT;
     const text: Record<QualityPreset, [string, string]> = {
-      high: [t("High"), t("1080p, 30 fps")],
-      normal: [t("Normal"), t("1080p, 20 fps")],
-      saver: [t("Saver"), t("1080p, 8 fps")],
+      high: [t("High"), t("up to {0} fps", 30)],
+      normal: [t("Normal"), t("up to {0} fps", 20)],
+      saver: [t("Saver"), t("up to {0} fps", 8)],
       audio: [t("Sound only"), t("no video")],
     };
     popupMenu(qualityBtn, [
@@ -249,7 +250,16 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
         icon: QUALITY_ICON[preset],
         checked: preset === now,
         testid: `quality-${preset}`,
-        action: () => void station.setQuality(v.pair.channel, preset),
+        action: () => void station.setQuality(v.pair.channel, { preset }),
+      })),
+      "-",
+      { heading: t("Maximum resolution") },
+      ...MAX_HEIGHTS.map((h) => ({
+        label: `${h}p`,
+        hint: h === 1080 ? t("Full HD, the sharpest") : h === 720 ? t("HD, for a slower network") : t("for a slow network"),
+        checked: h === height,
+        testid: `res-${h}`,
+        action: () => void station.setQuality(v.pair.channel, { height: h }),
       })),
     ]);
   };
