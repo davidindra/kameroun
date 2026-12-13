@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Kameroun/Kameroun.csproj" />
+  <Project Path="tests/Kameroun.Tests/Kameroun.Tests.csproj" />
+</Solution>

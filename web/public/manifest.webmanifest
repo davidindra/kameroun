@@ -1,0 +1,17 @@
+{
+  "name": "Kameroun",
+  "short_name": "Kameroun",
+  "description": "A baby monitor from two phones. No account, end-to-end encrypted.",
+  "start_url": "/?app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#10141f",
+  "theme_color": "#10141f",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
