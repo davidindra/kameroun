@@ -2,7 +2,7 @@
 // Usage: node e2e/e2e.mjs [base URL], default https://localhost:32055
 // Set E2E_LANG=cs to test the Czech user interface, E2E_SHOTS=<folder> to keep screenshots.
 // It tests: pairing with the QR link, the video on the monitor, push to talk, the
-// reconnection after a reload, and a connection through the TURN relay.
+// reconnection after a reload, and the media relay through the server.
 import puppeteer from "puppeteer-core";
 import { chromePath } from "./chrome.mjs";
 
@@ -25,9 +25,22 @@ const check = (ok, text) => {
   if (!ok) failed = true;
 };
 
+// E2E_NO_DIRECT=1 blocks WebRTC on the monitor: the monitor must use the media relay.
+const noDirect = process.env.E2E_NO_DIRECT === "1";
+
 async function device(name) {
   const browser = await puppeteer.launch({ executablePath: chromePath(), args, acceptInsecureCerts: true });
   const page = await browser.newPage();
+  if (noDirect && name === "monitor") {
+    // "relay only" without a TURN server: WebRTC gets no candidates and cannot connect.
+    await page.evaluateOnNewDocument(() => {
+      const Original = window.RTCPeerConnection;
+      window.RTCPeerConnection = function (config) {
+        return new Original({ ...config, iceTransportPolicy: "relay" });
+      };
+      window.RTCPeerConnection.prototype = Original.prototype;
+    });
+  }
   if (process.env.E2E_LANG) {
     await page.evaluateOnNewDocument((l) => localStorage.setItem("kameroun-lang", l), process.env.E2E_LANG);
   }
@@ -43,11 +56,12 @@ async function shot(page, name) {
 
 async function waitLive(page, ms = 30_000) {
   await page.waitForSelector('.tile[data-status="live"]', { timeout: ms });
-  // The video must play: the time must advance.
+  // The video must play: the time must advance, or the relay canvas must show frames.
   return page.waitForFunction(
     () => {
       const v = document.querySelector(".tile video");
-      return v && v.videoWidth > 0 && v.currentTime > 0.5;
+      const c = document.querySelector(".tile .relay-canvas");
+      return (v && v.videoWidth > 0 && v.currentTime > 0.5) || (c && c.width > 0);
     },
     { timeout: ms },
   );
@@ -83,7 +97,7 @@ try {
   step("monitor shows the video");
   await waitLive(mon.page);
   const path = await mon.page.$eval(".tile .path", (e) => e.textContent);
-  check(true, `live, ${path}`);
+  check(noDirect ? /server/i.test(path) : !/server/i.test(path), `live, ${path}`);
   await mon.page.waitForFunction(() => document.querySelector(".peer .dot.live") === null || true);
   await cam.page.waitForSelector(".peer .dot.live", { timeout: 10_000 });
   check(true, "camera shows the connected monitor");
@@ -119,12 +133,34 @@ try {
   await waitLive(mon.page, 40_000);
   check(true, "live again after the reload of the camera");
 
-  step("relay through TURN");
-  await mon.page.goto(`${base}/monitor?relay=1`);
-  await waitLive(mon.page, 40_000);
-  await mon.page.waitForFunction(() => /relay|relay/i.test(document.querySelector(".tile .path")?.textContent ?? ""), { timeout: 10_000 }).catch(() => {});
+  step("media relay through the server (?server=1)");
+  await mon.page.goto(`${base}/monitor?server=1`);
+  await mon.page.waitForSelector('.tile[data-status="live"]', { timeout: 40_000 });
   const relayPath = await mon.page.$eval(".tile .path", (e) => e.textContent);
-  check(/relay/i.test(relayPath), `forced relay: ${relayPath}`);
+  check(/server/i.test(relayPath), `path: ${relayPath}`);
+  // The canvas must show new frames: compare two images.
+  const pixels = () =>
+    mon.page.$eval(".relay-canvas", (c) => (c.width > 0 ? c.toDataURL("image/jpeg", 0.5).length + ":" + c.width + "x" + c.height : "empty"));
+  const p1 = await pixels();
+  await new Promise((r) => setTimeout(r, 1500));
+  const p2 = await pixels();
+  check(p1 !== "empty" && p1 !== p2, `the relay video plays (${p2.split(":")[1] ?? "?"})`);
+  await mon.page.click('[data-testid="unmute"]').catch(() => {});
+  await mon.page
+    .waitForFunction(() => parseFloat(document.querySelector(".meter-bar")?.style.width ?? "0") > 0, { timeout: 15_000 })
+    .then(() => check(true, "the relay sound arrives (sound meter)"))
+    .catch(() => check(false, "the relay sound arrives (sound meter)"));
+  await shot(mon.page, "07-monitor-server");
+  const talk2 = await mon.page.$('[data-testid="talk"]');
+  const box2 = await talk2.boundingBox();
+  await mon.page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+  await mon.page.mouse.down();
+  await cam.page.waitForSelector(".talk-badge:not([hidden])", { timeout: 10_000 });
+  check(true, "push to talk through the server");
+  await mon.page.mouse.up();
+  await cam.page.waitForFunction(() => /server/i.test(document.querySelector(".peer")?.textContent ?? ""), { timeout: 5000 })
+    .then(() => check(true, "the camera shows the server path"))
+    .catch(() => check(false, "the camera shows the server path"));
 
   step("unpair from the monitor");
   await mon.page.click('.tile [aria-label="Details"], .tile [aria-label="Podrobnosti"]');

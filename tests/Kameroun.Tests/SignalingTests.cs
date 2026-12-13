@@ -79,10 +79,54 @@ public class SignalingTests(WebApplicationFactory<Program> factory) : IClassFixt
     }
 
     [Fact]
-    public async Task IceEndpointAnswers()
+    public async Task HealthEndpointAnswers()
     {
         var client = factory.CreateClient();
-        var json = await client.GetStringAsync("/api/ice");
-        Assert.Contains("iceServers", json);
+        var json = await client.GetStringAsync("/api/health");
+        Assert.Contains("ok", json);
+    }
+}
+
+public class MediaRelayTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+{
+    const string Channel = "CCCCCCCCCCCCCCCCCCCCCC";
+
+    async Task<WebSocket> ConnectAsync(string channel = Channel)
+    {
+        var client = factory.Server.CreateWebSocketClient();
+        return await client.ConnectAsync(new Uri(factory.Server.BaseAddress, $"/media?ch={channel}"), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task BinaryFramesGoToTheOtherMember()
+    {
+        using var a = await ConnectAsync();
+        using var b = await ConnectAsync();
+        await Task.Delay(100);
+
+        var frame = new byte[100_000];
+        Random.Shared.NextBytes(frame);
+        await a.SendAsync(frame, WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var received = new MemoryStream();
+        var buffer = new byte[16_384];
+        ValueWebSocketReceiveResult result;
+        do
+        {
+            result = await b.ReceiveAsync(buffer.AsMemory(), cts.Token);
+            received.Write(buffer, 0, result.Count);
+        } while (!result.EndOfMessage);
+
+        Assert.Equal(WebSocketMessageType.Binary, result.MessageType);
+        Assert.Equal(frame, received.ToArray());
+    }
+
+    [Fact]
+    public async Task AnInvalidChannelIsRefused()
+    {
+        var client = factory.Server.CreateWebSocketClient();
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            client.ConnectAsync(new Uri(factory.Server.BaseAddress, "/media?ch=bad"), CancellationToken.None));
     }
 }

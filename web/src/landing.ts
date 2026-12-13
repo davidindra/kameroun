@@ -74,7 +74,7 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
       h(
         "section",
         { class: "features" },
-        feature(icons.lock, t("End-to-end encryption"), t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, a relay server forwards them, but it cannot see or hear them.")),
+        feature(icons.lock, t("End-to-end encryption"), t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.")),
         feature(icons.qr, t("No account"), t("No registration, no e-mail and no password. The key of the connection is only in the QR code and on your devices.")),
         feature(icons.moon, t("Made for the night"), t("A dark screen, push to talk, a sound meter and the torch of the camera phone, which you can switch on from the monitor.")),
       ),

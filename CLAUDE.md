@@ -2,7 +2,8 @@
 
 Kameroun is a baby monitor that runs in the browser. One device is the camera, the other
 device is the monitor. The user pairs the devices with a QR code, and WebRTC sends the video
-and the sound end to end encrypted. See `README.md` for the features, `docs/ARCHITECTURE.md`
+and the sound end to end encrypted. If WebRTC cannot connect directly, the media goes
+encrypted through the media relay of the server (only HTTPS, no TURN server). See `README.md` for the features, `docs/ARCHITECTURE.md`
 for the protocol and the security, and `docs/PLAN.md` for the status and the next work.
 
 ## Language rules (mandatory)
@@ -65,7 +66,8 @@ found, but rule 1 applies to them too.
 | pairing room | the channel of one QR code; it is used only for the pairing |
 | session | one RTCPeerConnection between a camera and a monitor |
 | safety code | four emoji that both devices of a pair show |
-| relay | the TURN server |
+| media relay | the `/media` WebSocket relay of the server; the path "server" in the user interface |
+| session key | the AES-GCM key of the media relay for one session |
 
 ## User interface text
 
@@ -85,11 +87,14 @@ found, but rule 1 applies to them too.
 - Web client: `npm run build`, `npm test` and `npm run check` in `web/`. The build output goes
   to `src/Kameroun/wwwroot/` (not in git).
 - Development instance: svc `kameroun` in the devenv (`svc up kameroun`):
-  `kameroun:web` on https://david-homelab:32055 and `kameroun:turn` (coturn, TCP 32056).
-  After a change: `svc restart kameroun:web` (it builds the web client and the server).
+  `kameroun:web` on https://david-homelab:32055, and https://kameroun.davidindra.cz through
+  a reverse proxy of David. After a change: `svc restart kameroun:web` (it builds the web
+  client and the server).
 - End-to-end test with two headless browsers and fake media:
-  `node e2e/e2e.mjs` in `web/` (`E2E_LANG=cs`, `E2E_SHOTS=<folder>`). Run it after each change
-  of the protocol, the camera, the monitor or the pairing. The headless Chrome has no emoji
+  `node e2e/e2e.mjs` in `web/` (`E2E_LANG=cs`, `E2E_SHOTS=<folder>`, `E2E_NO_DIRECT=1` blocks
+  WebRTC on the monitor). Run it, also with `E2E_NO_DIRECT=1`, after each change of the
+  protocol, the camera, the monitor, the relay or the pairing. `?server=1` on the monitor
+  page forces the media relay. The headless Chrome has no emoji
   font: the safety code shows as boxes in screenshots.
 - Test the user interface on real phones when you change the media or the layout. Fake media
   in headless Chrome does not show problems of real cameras, autoplay or the wake lock.
@@ -101,9 +106,11 @@ found, but rule 1 applies to them too.
 ## Security rules
 
 - The server must not get a key, a QR secret or a message in clear text. All data between
-  the devices goes through `SecureChannel` (sealed) or WebRTC (DTLS).
+  the devices goes through `SecureChannel` (sealed), WebRTC (DTLS) or the media relay
+  (frames encrypted with the session key, `media-frames.ts`).
 - The QR secret is only in the URL fragment. Remove it from the address bar at once.
 - Keep the pair keys as non-extractable `CryptoKey` objects.
 - Do not log channel identifiers, SDP or ICE candidates on the server.
 - Do not add a third-party service (STUN, analytics, fonts, CDN). All requests go to the
   origin of the site.
+- Do not add a TURN server or other ports: the site must work with only HTTPS.

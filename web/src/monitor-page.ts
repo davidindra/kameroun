@@ -17,10 +17,15 @@ interface Tile {
   unmuteOverlay: HTMLButtonElement;
   talkBtn: HTMLButtonElement;
   tools: HTMLElement;
+  videoBox: HTMLElement;
   stream: MediaStream | null;
   tracks: number;
-  analyser: AnalyserNode | null;
+  analyser: AnalyserNode;
+  /** The volume of the relay sound: 0 when the sound is off or the parent talks. */
+  gain: GainNode;
   source: MediaStreamAudioSourceNode | null;
+  relayAudio: AudioNode | null;
+  relayCanvas: HTMLCanvasElement | null;
 }
 
 export async function monitorPage(root: HTMLElement, ctx: PageContext) {
@@ -32,13 +37,12 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const empty = h("div", { class: "empty", hidden: true });
   const footer = h("div", { class: "monitor-foot" });
   const tiles = new Map<string, Tile>();
-  let audioCtx: AudioContext | null = null;
   let muted = true;
   let screenLock: { active(): boolean } | null = null;
 
   const station = new MonitorStation(() => render());
   ctx.cleanup(() => station.stop());
-  ctx.cleanup(() => void audioCtx?.close());
+  const audioCtx = station.audioCtx;
 
   const onPaired = (pair: Pair) => pairedDialog(pair);
   const scanCamera = () => scanDialog("camera", monitorName, onPaired);
@@ -70,10 +74,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   /** Turns the sound on or off for all cameras. The first tap also allows the audio context. */
   const setMuted = (m: boolean) => {
     muted = m;
-    if (!m) {
-      audioCtx ??= new AudioContext();
-      void audioCtx.resume();
-    }
+    if (!m) void audioCtx.resume().catch(() => {});
     for (const tile of tiles.values()) {
       tile.video.muted = muted;
       if (!muted) void tile.video.play().catch(() => {});
@@ -89,6 +90,11 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   function makeTile(view: CameraView): Tile {
     const channel = view.pair.channel;
     const video = h("video", { autoplay: true, playsinline: true, muted: true });
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    const gain = audioCtx.createGain();
+    gain.gain.value = 0;
+    gain.connect(audioCtx.destination);
     const tile: Tile = {
       el: h("article", { class: "tile" }),
       video,
@@ -100,10 +106,14 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
       unmuteOverlay: h("button", { class: "unmute", "data-testid": "unmute" }, svg(icons.speaker), t("Turn on the sound")),
       talkBtn: h("button", { class: "btn talk", "data-testid": "talk" }, svg(icons.mic), t("Hold to talk")),
       tools: h("div", { class: "tile-tools" }),
+      videoBox: h("div", { class: "tile-video" }),
       stream: null,
       tracks: 0,
-      analyser: null,
+      analyser,
+      gain,
       source: null,
+      relayAudio: null,
+      relayCanvas: null,
     };
     tile.soundBtn.onclick = () => setMuted(!muted);
     tile.unmuteOverlay.onclick = () => setMuted(false);
@@ -122,8 +132,9 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     const fullBtn = h("button", { class: "icon-btn", "aria-label": t("Full screen"), onclick: () => void tile.el.requestFullscreen?.().catch(() => {}) }, svg(icons.fullscreen));
     const moreBtn = h("button", { class: "icon-btn", "aria-label": t("Details"), onclick: () => cameraMenu(view.pair.channel) }, svg(icons.more));
 
+    tile.videoBox.append(video, tile.status, tile.unmuteOverlay);
     tile.el.append(
-      h("div", { class: "tile-video" }, video, tile.status, tile.unmuteOverlay),
+      tile.videoBox,
       h(
         "div",
         { class: "tile-bar" },
@@ -138,15 +149,13 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     return tile;
   }
 
+  /** Connects the WebRTC sound to the meter. The video element plays it. */
   function attachMeter(tile: Tile) {
     tile.source?.disconnect();
     tile.source = null;
-    tile.analyser = null;
     const track = tile.stream?.getAudioTracks()[0];
-    if (!audioCtx || !track || !tile.stream) return;
+    if (!track || !tile.stream) return;
     tile.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
-    tile.analyser = audioCtx.createAnalyser();
-    tile.analyser.fftSize = 512;
     tile.source.connect(tile.analyser);
   }
 
@@ -156,6 +165,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     const present = new Set(views.map((v) => v.pair.channel));
     for (const [channel, tile] of tiles) {
       if (!present.has(channel)) {
+        tile.gain.disconnect();
         tile.el.remove();
         tiles.delete(channel);
       }
@@ -182,7 +192,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   function updateTile(tile: Tile, view: CameraView) {
     tile.el.dataset.status = view.status;
     tile.name.textContent = view.pair.peerName || t("Camera");
-    tile.path.textContent = view.status === "live" ? (view.path === "relay" ? t("Encrypted, through the relay") : t("Encrypted, direct")) : t("Encrypted");
+    tile.path.textContent = view.status === "live" ? (view.path === "server" ? t("Encrypted, through the server") : t("Encrypted, direct")) : t("Encrypted");
     tile.status.textContent = view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : "";
     tile.status.hidden = view.status === "live";
 
@@ -203,10 +213,26 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
       }
       attachMeter(tile);
     }
-    if (!tile.analyser && audioCtx && tile.stream) attachMeter(tile);
+
+    // The media relay: a canvas for the video, and the sound through the audio context.
+    if (view.relayCanvas !== tile.relayCanvas) {
+      tile.relayCanvas?.remove();
+      tile.relayCanvas = view.relayCanvas;
+      if (tile.relayCanvas) tile.videoBox.prepend(tile.relayCanvas);
+    }
+    if (view.relayAudio !== tile.relayAudio) {
+      tile.relayAudio?.disconnect();
+      tile.relayAudio = view.relayAudio;
+      tile.relayAudio?.connect(tile.analyser);
+      tile.relayAudio?.connect(tile.gain);
+    }
+    const server = view.path === "server";
+    tile.video.hidden = server;
+    // No sound from the camera while the parent talks: else the parent hears an echo.
+    tile.gain.gain.value = muted || view.talking ? 0 : 1;
 
     tile.soundBtn.replaceChildren(svg(muted ? icons.muted : icons.speaker));
-    tile.unmuteOverlay.hidden = !muted || view.status !== "live";
+    tile.unmuteOverlay.hidden = (!muted && audioCtx.state === "running") || view.status !== "live";
     tile.talkBtn.disabled = view.status !== "live";
     tile.talkBtn.classList.toggle("active", view.talking);
     tile.talkBtn.lastChild!.textContent = view.talking ? t("Talking…") : t("Hold to talk");
@@ -230,10 +256,6 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   let frame = 0;
   const loop = () => {
     for (const tile of tiles.values()) {
-      if (!tile.analyser) {
-        tile.meter.style.width = "0%";
-        continue;
-      }
       tile.analyser.getByteTimeDomainData(data);
       let peak = 0;
       for (const v of data) peak = Math.max(peak, Math.abs(v - 128));

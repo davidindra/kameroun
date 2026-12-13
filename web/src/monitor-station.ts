@@ -3,7 +3,8 @@
  * plays the sound. The parent can talk to the camera (push to talk) and control the torch.
  */
 import { cleanName } from "./pairing";
-import { CandidateQueue, iceConfig, pathKind, type CameraState, type ControlMessage, type PathKind } from "./rtc";
+import { MonitorRelay, relayRequest, type RelayReady } from "./relay";
+import { CandidateQueue, forceServer, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, type Pair } from "./store";
 import { randomId } from "./util";
@@ -19,6 +20,10 @@ export interface CameraView {
   talking: boolean;
   /** The steps of the last connection, to find the cause of a slow connection. */
   log: string[];
+  /** The canvas of the media relay, if the media goes through the server. */
+  relayCanvas: HTMLCanvasElement | null;
+  /** The sound of the media relay. The page connects it to the speakers and the meter. */
+  relayAudio: AudioNode | null;
 }
 
 interface Connection {
@@ -34,11 +39,18 @@ interface Connection {
   /** The time when the connection became "disconnected". */
   lostAt: number;
   mic: MediaStreamTrack | null;
+  relay: MonitorRelay | null;
+  /** The time of the "relay" request, 0 if there is none. */
+  relayAt: number;
 }
 
-/** Start a new connection if the old one does not work after this time. */
-const CONNECT_TIMEOUT_MS = 15_000;
-const DISCONNECT_GRACE_MS = 5_000;
+/** Use the media relay if WebRTC does not connect in this time. */
+const RELAY_AFTER_MS = 3_000;
+/** Start a new session if nothing works after this time. */
+const CONNECT_TIMEOUT_MS = 20_000;
+const DISCONNECT_GRACE_MS = 4_000;
+/** The relay is "live" while media arrived in this time. */
+const RELAY_STALL_MS = 6_000;
 
 export class MonitorStation {
   private connections = new Map<string, Connection>();
@@ -47,6 +59,8 @@ export class MonitorStation {
   private deviceId = "";
   private mic: MediaStream | null = null;
   private stopped = false;
+  /** One audio context for the relay sound and the sound meters. A tap starts it. */
+  readonly audioCtx = new AudioContext({ sampleRate: 48_000 });
 
   constructor(private readonly onChange: () => void) {}
 
@@ -54,7 +68,7 @@ export class MonitorStation {
     this.deviceId = (await getSettings()).deviceId;
     await this.syncPairs();
     this.stopPairsWatch = onPairsChanged(() => void this.syncPairs());
-    this.timer = setInterval(() => this.watchdog(), 2500);
+    this.timer = setInterval(() => this.watchdog(), 1000);
   }
 
   stop() {
@@ -68,6 +82,7 @@ export class MonitorStation {
     this.stopPairsWatch?.();
     if (this.timer) clearInterval(this.timer);
     this.mic?.getTracks().forEach((t) => t.stop());
+    void this.audioCtx.close().catch(() => {});
   }
 
   cameras(): CameraView[] {
@@ -89,15 +104,17 @@ export class MonitorStation {
     }
     for (const pair of pairs) {
       if (this.connections.has(pair.channel)) continue;
-      const view: CameraView = { pair, status: "offline", stream: null, state: {}, path: null, talking: false, log: [] };
+      const view: CameraView = {
+        pair, status: "offline", stream: null, state: {}, path: null, talking: false, log: [], relayCanvas: null, relayAudio: null,
+      };
       const c: Connection = {
-        view, presence: 0, sid: "", pc: null, dc: null, queue: null, helloAt: 0, lostAt: 0, mic: null,
+        view, presence: 0, sid: "", pc: null, dc: null, queue: null, helloAt: 0, lostAt: 0, mic: null, relay: null, relayAt: 0,
         channel: new SecureChannel(pair, this.deviceId, {
           onMessage: (m) => void this.receive(c, m),
           onPresence: (n) => {
             const before = c.presence;
             c.presence = n;
-            if (n > 0 && before === 0 && c.view.status !== "live") void this.hello(c);
+            if (n > 0 && before === 0 && !this.live(c)) void this.hello(c);
             this.updateStatus(c);
           },
         }),
@@ -111,14 +128,63 @@ export class MonitorStation {
   /** Asks the camera for a new connection. The camera answers with an offer. */
   private async hello(c: Connection) {
     this.closePc(c);
+    this.closeRelay(c);
     c.sid = randomId(9);
     c.helloAt = Date.now();
     c.lostAt = 0;
     c.view.log = [];
-    this.trace(c, "hello");
-    const s = await getSettings();
-    await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "" });
+    if (forceServer) {
+      await this.requestRelay(c);
+    } else {
+      this.trace(c, "hello");
+      const s = await getSettings();
+      await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "" });
+    }
     this.updateStatus(c);
+  }
+
+  /** Asks the camera to send the media through the server. */
+  private async requestRelay(c: Connection) {
+    c.relayAt = Date.now();
+    this.trace(c, "relay request");
+    await c.channel.send("relay", { sid: c.sid, ...(await relayRequest()) });
+  }
+
+  private async startRelay(c: Connection, ready: RelayReady) {
+    this.closeRelay(c);
+    const sid = c.sid;
+    const relay = await MonitorRelay.create(c.view.pair.channel, sid, ready, this.audioCtx, (msg) => {
+      if (msg.type === "state") {
+        c.view.state = msg.state;
+        this.onChange();
+      }
+    });
+    if (c.sid !== sid) return relay.close();
+    c.relay = relay;
+    c.view.relayCanvas = relay.video.canvas;
+    c.view.relayAudio = relay.audio.output;
+    this.trace(c, `relay ready (${ready.video}, ${ready.audio})`);
+    this.updateStatus(c);
+  }
+
+  private closeRelay(c: Connection) {
+    c.relay?.close();
+    c.relay = null;
+    c.relayAt = 0;
+    c.view.relayCanvas = null;
+    c.view.relayAudio = null;
+  }
+
+  private directLive(c: Connection): boolean {
+    return c.pc?.connectionState === "connected";
+  }
+
+  private relayLive(c: Connection): boolean {
+    return !!c.relay && Date.now() - c.relay.lastMedia < RELAY_STALL_MS;
+  }
+
+  private live(c: Connection): boolean {
+    return this.directLive(c) || this.relayLive(c);
   }
 
   /** Adds a step to the connection log, with the time since the "hello". */
@@ -131,21 +197,44 @@ export class MonitorStation {
     const now = Date.now();
     for (const c of this.connections.values()) {
       const state = c.pc?.connectionState;
-      if (state === "connected") continue;
-      if (c.presence === 0) continue;
-      // The peer connection works without the signaling server. Thus only the camera
-      // presence, not a connection to the server, starts a new connection.
-      if (state === "failed" || (state === "disconnected" && c.lostAt && now - c.lostAt > DISCONNECT_GRACE_MS)) {
+      if (this.directLive(c)) {
+        // WebRTC works: the relay is not necessary any more.
+        if (c.relay || c.relayAt) {
+          this.trace(c, "direct connection, relay stop");
+          void c.channel.send("relay-stop", { sid: c.sid });
+          this.closeRelay(c);
+          this.updateStatus(c);
+        }
+        continue;
+      }
+      if (this.relayLive(c)) {
+        if (c.view.status !== "live") this.updateStatus(c);
+        continue;
+      }
+      if (c.presence === 0 && !c.relay) continue;
+      const lost = state === "disconnected" && c.lostAt && now - c.lostAt > DISCONNECT_GRACE_MS;
+      if (c.relay && now - c.relayAt > RELAY_STALL_MS && c.relay.lastMedia > 0) {
+        this.trace(c, "relay stalled");
         void this.hello(c);
+      } else if (!c.relayAt && (state === "failed" || lost || now - c.helloAt > RELAY_AFTER_MS)) {
+        // WebRTC does not work (yet): use the relay. WebRTC can still connect later.
+        void this.requestRelay(c);
       } else if (now - c.helloAt > CONNECT_TIMEOUT_MS) {
+        this.trace(c, "timeout");
         void this.hello(c);
+      } else if (c.view.status === "live") {
+        this.updateStatus(c);
       }
     }
   }
 
   private updateStatus(c: Connection) {
     const state = c.pc?.connectionState;
-    c.view.status = state === "connected" ? "live" : c.presence > 0 || (c.pc && state !== "failed" && state !== "closed") ? "connecting" : "offline";
+    const direct = this.directLive(c);
+    const relay = !direct && this.relayLive(c);
+    c.view.status =
+      direct || relay ? "live" : c.presence > 0 || c.relay || (c.pc && state !== "failed" && state !== "closed") ? "connecting" : "offline";
+    c.view.path = direct ? "direct" : relay ? "server" : null;
     this.onChange();
   }
 
@@ -166,14 +255,22 @@ export class MonitorStation {
       case "bye":
         if (m.sid === c.sid) {
           this.closePc(c);
+          this.closeRelay(c);
           this.updateStatus(c);
         }
+        break;
+      case "relay-ready":
+        if (m.sid === c.sid && typeof m.key === "string" && typeof m.video === "string") await this.startRelay(c, m as unknown as RelayReady);
+        break;
+      case "relay-fail":
+        if (m.sid === c.sid) this.trace(c, `relay failed: ${String(m.reason)}`);
         break;
       case "meta":
         if (typeof m.name === "string") await updatePair(c.view.pair.channel, { peerName: cleanName(m.name) });
         break;
       case "unpair":
         this.closePc(c);
+        this.closeRelay(c);
         await deletePair(c.view.pair.channel);
         break;
     }
@@ -181,7 +278,7 @@ export class MonitorStation {
 
   private async answer(c: Connection, sdp: string) {
     this.closePc(c);
-    const pc = new RTCPeerConnection(await iceConfig());
+    const pc = new RTCPeerConnection(rtcConfig);
     const sid = c.sid;
     c.pc = pc;
     c.queue = new CandidateQueue(pc);
@@ -213,15 +310,10 @@ export class MonitorStation {
       if (c.pc !== pc) return;
       if (pc.connectionState === "disconnected") c.lostAt = Date.now();
       this.trace(c, `connection ${pc.connectionState}`);
-      if (pc.connectionState === "connected") {
-        c.lostAt = 0;
-        void pathKind(pc).then((p) => {
-          c.view.path = p;
-          this.trace(c, `path ${p}`);
-          this.onChange();
-        });
-      }
+      if (pc.connectionState === "connected") c.lostAt = 0;
       this.updateStatus(c);
+      // Stop the relay at once when WebRTC connects.
+      if (pc.connectionState === "connected") this.watchdog();
     };
 
     await pc.setRemoteDescription({ type: "offer", sdp });
@@ -252,13 +344,13 @@ export class MonitorStation {
     c.queue = null;
     c.mic = null;
     c.view.stream = null;
-    c.view.path = null;
     c.view.talking = false;
   }
 
   private send(channel: string, msg: ControlMessage) {
     const c = this.connections.get(channel);
     if (c?.dc?.readyState === "open") c.dc.send(JSON.stringify(msg));
+    else c?.relay?.sendControl(msg);
   }
 
   setTorch(channel: string, on: boolean) {
@@ -272,7 +364,17 @@ export class MonitorStation {
   /** Starts or stops the voice of the parent to one camera. */
   async talk(channel: string, on: boolean) {
     const c = this.connections.get(channel);
-    if (!c?.pc) return;
+    if (!c) return;
+    if (c.relay && !this.directLive(c)) {
+      this.mic ??= await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      await c.relay.talk(on, this.mic.getAudioTracks()[0]);
+      c.view.talking = on;
+      this.onChange();
+      return;
+    }
+    if (!c.pc) return;
     if (on && !c.mic) {
       this.mic ??= await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -297,7 +399,10 @@ export class MonitorStation {
   async unpair(channel: string) {
     const c = this.connections.get(channel);
     await c?.channel.send("unpair");
-    if (c) this.closePc(c);
+    if (c) {
+      this.closePc(c);
+      this.closeRelay(c);
+    }
     await deletePair(channel);
   }
 }

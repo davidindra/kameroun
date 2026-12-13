@@ -140,7 +140,7 @@ input[type="text"] {
 .tile:fullscreen { border-radius: 0; background: #000; }
 .tile:fullscreen .tile-video { flex: 1; aspect-ratio: auto; }
 .tile-video { position: relative; background: #000; aspect-ratio: 16 / 9; }
-.tile-video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.tile-video video, .tile-video .relay-canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .tile-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .unmute {
   position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); display: flex; gap: 0.5em; align-items: center;
@@ -149,7 +149,8 @@ input[type="text"] {
 .tile-bar { display: flex; align-items: center; gap: 0.25rem; padding: 0.5rem 0.5rem 0.25rem 1rem; }
 .tile-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tile-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile-title .muted { display: flex; gap: 0.3em; align-items: center; }
+.tile-title .muted { display: flex; gap: 0.3em; align-items: center; white-space: nowrap; overflow: hidden; }
+.tile-title .path { overflow: hidden; text-overflow: ellipsis; }
 .tile-title .icon { width: 0.9em; height: 0.9em; }
 .meter { width: 70px; height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; margin-right: 0.25rem; }
 .meter-bar { height: 100%; width: 0; background: var(--good); transition: width 80ms linear; }

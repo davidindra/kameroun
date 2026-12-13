@@ -1,56 +1,17 @@
 /** WebRTC helpers that the camera and the monitor share. */
 
-interface IceResponse {
-  iceServers: { urls: string[]; username?: string; credential?: string }[];
-  expiresAt: number;
-}
+/**
+ * The WebRTC configuration. Kameroun uses no STUN or TURN server: WebRTC connects directly
+ * (in the same network, or with IPv6). Else the media goes through the media relay of the
+ * server (see relay.ts), which needs only HTTPS.
+ */
+export const rtcConfig: RTCConfiguration = { iceServers: [] };
 
-let cached: { config: RTCConfiguration; until: number } | null = null;
+/** The debug parameter "?server=1" makes the monitor use the media relay at once. */
+export const forceServer = new URLSearchParams(location.search).get("server") === "1";
 
-/** The debug parameter "?relay=1" forces the TURN relay, to test the internet path. */
-export const forceRelay = new URLSearchParams(location.search).get("relay") === "1";
-
-/** Gets the STUN and TURN servers. The TURN credentials are temporary (see the server). */
-export async function iceConfig(): Promise<RTCConfiguration> {
-  if (cached && Date.now() < cached.until) return cached.config;
-  try {
-    const r = await fetch("/api/ice", { cache: "no-store" });
-    if (!r.ok) throw new Error(String(r.status));
-    const data = (await r.json()) as IceResponse;
-    const config: RTCConfiguration = {
-      // Give no "username" to a STUN server: the browser would convert null to "null".
-      iceServers: data.iceServers.map((s) => (s.username ? { urls: s.urls, username: s.username, credential: s.credential } : { urls: s.urls })),
-      iceTransportPolicy: forceRelay ? "relay" : "all",
-    };
-    // Get new credentials one hour before the old credentials expire.
-    cached = { config, until: Math.min(data.expiresAt * 1000 - 3_600_000, Date.now() + 6 * 3_600_000) };
-    return config;
-  } catch (e) {
-    console.warn("kameroun: no ICE servers, only direct connections are possible", e);
-    return { iceServers: [] };
-  }
-}
-
-export type PathKind = "direct" | "relay";
-
-/** Tells if the media goes directly between the devices or through the TURN relay. */
-export async function pathKind(pc: RTCPeerConnection): Promise<PathKind | null> {
-  const stats = await pc.getStats();
-  let pairId: string | undefined;
-  stats.forEach((s) => {
-    if (s.type === "transport" && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId;
-  });
-  if (!pairId) {
-    stats.forEach((s) => {
-      if (s.type === "candidate-pair" && s.state === "succeeded" && s.nominated) pairId ??= s.id;
-    });
-  }
-  const pair = pairId ? stats.get(pairId) : undefined;
-  if (!pair) return null;
-  const local = stats.get(pair.localCandidateId);
-  const remote = stats.get(pair.remoteCandidateId);
-  return local?.candidateType === "relay" || remote?.candidateType === "relay" ? "relay" : "direct";
-}
+/** "direct": WebRTC between the devices. "server": the media relay of the server. */
+export type PathKind = "direct" | "server";
 
 /**
  * Keeps ICE candidates until the remote description is set. The candidates can arrive
@@ -89,4 +50,6 @@ export type ControlMessage =
   | { type: "state"; state: CameraState }
   | { type: "torch"; on: boolean }
   | { type: "switch" }
-  | { type: "talk"; on: boolean };
+  | { type: "talk"; on: boolean }
+  /** The monitor lost relay frames and needs a key frame. */
+  | { type: "key" };

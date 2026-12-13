@@ -3,26 +3,26 @@
 ## Parts
 
 ```
-  camera (browser)                                            monitor (browser)
-  ┌──────────────┐        WebRTC media, DTLS-SRTP (E2E)        ┌──────────────┐
-  │ getUserMedia │◄───────────── direct, or through ──────────►│ video, sound │
-  │ CameraStation│               the TURN relay                │MonitorStation│
-  └──────┬───────┘                                             └──────┬───────┘
-         │ sealed messages (AES-GCM, pair key)                        │
-         └──────────────► Kameroun server (ASP.NET Core) ◄────────────┘
-                          ├─ /ws        signaling relay, memory only
-                          ├─ /api/ice   STUN/TURN servers, temporary TURN credentials
-                          └─ /          the web client (static files)
-                          coturn (TURN/STUN), same image
+  camera (browser)                                               monitor (browser)
+  ┌──────────────┐   1. WebRTC media, DTLS-SRTP (direct, same LAN)   ┌──────────────┐
+  │ getUserMedia │◄─────────────────────────────────────────────────►│ video, sound │
+  │ CameraStation│                                                   │MonitorStation│
+  │ CameraRelay  │   2. else: frames encoded with WebCodecs and      │ MonitorRelay │
+  └──────┬───────┘      encrypted with a session key (AES-GCM)       └──────┬───────┘
+         │                                                                  │
+         │ sealed signaling messages (AES-GCM, pair key)  + relay frames    │
+         └──────────────► Kameroun server (ASP.NET Core, HTTPS) ◄───────────┘
+                          ├─ /ws      signaling relay, memory only
+                          ├─ /media   media relay, binary frames, memory only
+                          └─ /        the web client (static files)
 ```
 
 - **Web client** (`web/`): TypeScript without a framework, built with Vite. It is a
   single-page application with four pages: `/` (start page), `/camera`, `/monitor` and
   `/pair` (the page that a scanned QR code opens).
 - **Server** (`src/Kameroun/`): ASP.NET Core on .NET 10. It has no database. It relays
-  opaque messages between the members of a channel and gives TURN credentials.
-- **TURN server**: coturn. The Docker image starts it next to the server
-  (`docker/entrypoint.sh`). The server and coturn share a secret (`use-auth-secret`).
+  opaque messages and frames between the members of a channel.
+- There is no STUN or TURN server. The site needs only HTTPS (one port behind a reverse proxy).
 
 ## Pairing
 
@@ -68,8 +68,9 @@ The WebSocket protocol on `/ws` (JSON text messages):
 | server | `{"t":"full","ch":"…"}` | the channel has too many members |
 
 Limits: 64 KiB for each message, 100 messages each second, 64 channels for each connection,
-8 members for each channel, 32 connections for each IP address. A client that breaks a limit
-or sends a message that is not valid loses the connection.
+8 members for each channel, 32 connections (`/ws` and `/media` together) for each IP address,
+120 new connections each minute for each IP address. A client that breaks a limit or sends a
+message that is not valid loses the connection.
 
 Each pair has one channel. The data `d` is `base64url(iv ‖ AES-GCM(pair key, json))`. The
 additional data of AES-GCM is the channel identifier. The JSON (the "envelope") contains
@@ -81,6 +82,10 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
 | `offer` | camera | `sid`, `sdp`, `name` | the SDP offer of the camera |
 | `answer` | monitor | `sid`, `sdp` | the SDP answer |
 | `ice` | both | `sid`, `c` | one ICE candidate |
+| `relay` | monitor | `sid`, `video[]`, `audio[]`, `talk[]` | use the media relay; the codecs that the monitor can decode (and encode for talk) |
+| `relay-ready` | camera | `sid`, `key`, `video`, `audio`, `talk` | the selected codecs and the session key of the media relay |
+| `relay-fail` | camera | `sid`, `reason` | the camera cannot use the media relay (no common codec) |
+| `relay-stop` | monitor | `sid` | WebRTC works now; stop the media relay |
 | `bye` | both | `sid` | the session ends |
 | `meta` | camera | `name` | the camera has a new name |
 | `unpair` | both | | the other device removed the pair |
@@ -88,42 +93,74 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
 ## Sessions
 
 - The monitor starts each session. It sends `hello` with a new `sid` when the camera comes
-  online (presence 0 → 1), when the connection failed, when it stayed "disconnected" for 5 s,
-  or when no connection came in 15 s.
+  online (presence 0 → 1), or when nothing works after 20 s.
 - The camera closes the old session of the monitor and sends an offer. It sends the video
   (`sendonly`) and the sound (`sendrecv`, the monitor can send the voice of the parent on it).
-- The monitor sets its audio transceiver to `sendrecv`. "Push to talk" puts a clone of the
-  microphone track on it with `replaceTrack()` and switches `enabled` on and off. Thus there is
-  no new negotiation.
+- WebRTC has no STUN or TURN server. Thus it connects only when the devices can reach each
+  other directly: in the same network, or with IPv6 without a firewall.
+- If WebRTC is not connected after 3 s, or it failed, the monitor sends `relay`. The camera
+  answers with `relay-ready`, and both devices open a WebSocket to `/media?ch=<channel>`.
+  If WebRTC connects later, the monitor sends `relay-stop` and uses WebRTC.
+- "Push to talk" with WebRTC: the monitor sets its audio transceiver to `sendrecv`, puts a
+  clone of the microphone track on it with `replaceTrack()` and switches `enabled` on and off.
+  Thus there is no new negotiation.
 - A negotiated data channel `control` (id 0) carries the state of the camera (torch, more
-  cameras, talk) and the commands of the monitor (torch, switch camera, talk).
+  cameras, talk) and the commands of the monitor (torch, switch camera, talk). With the media
+  relay, the same messages go in control frames.
 - A session that works continues without the signaling server. Presence 0 only shows that the
   camera is offline when there is no working session.
 - The camera can have sessions with more monitors. A monitor can show more cameras.
 
+## Media relay
+
+The media relay replaces a TURN server. It needs only the HTTPS port of the site.
+
+- **Server** (`Relay/MediaRelay.cs`): a binary WebSocket at `/media?ch=<channel>`. It sends
+  each frame to the other members of the channel (4 members maximum). It keeps nothing.
+  Limits: 512 KiB for each frame, 1.5 MB/s for each connection (token bucket), 96 frames in
+  the queue of a receiver. A frame over a limit is dropped, not queued.
+- **Video** (`video-codec.ts`): the camera draws the camera image into a canvas (maximum
+  width 960) 15 times each second and encodes it with WebCodecs: H.264 baseline in Annex B
+  format, else VP8, 700 kbit/s, a key frame each 4 s. The monitor decodes it into a canvas.
+  The camera uses one encoder for all monitors on the relay.
+- **Sound** (`audio-codec.ts`): mono, 48 kHz. Opus at 32 kbit/s (WebCodecs), else 16-bit PCM
+  at 16 kHz. Chrome gives the samples directly (MediaStreamTrackProcessor); other browsers use
+  an AudioWorklet. The monitor plays the sound through an AudioWorklet with a jitter buffer
+  of 120 ms (400 ms maximum).
+- **Encryption** (`media-frames.ts`): the camera makes a random AES-256-GCM session key and
+  sends it in the sealed `relay-ready` message. Frame: `iv (12) ‖ AES-GCM(kind ‖ timestamp ‖
+  data)`. The IV is the direction (1 byte) and a 64-bit counter, thus an IV is never used two
+  times. The additional data is `kameroun/v1/media|<channel>|<sid>`. The receiver refuses a
+  frame with an old counter, a different direction or a different session.
+- **Lost frames**: if the send buffer of the camera is full, the camera drops the frame and
+  sends no delta frames before the next key frame. If the counter on the monitor has a gap,
+  the monitor asks for a key frame (control frame `key`).
+- **Echo**: the monitor plays no sound from the camera while the parent talks.
+
 ## Security
 
-- **Media**: WebRTC encrypts the media with DTLS-SRTP. The DTLS fingerprints are in the SDP,
-  and the SDP is in sealed messages. Thus nobody without the pair key can put itself between
-  the devices, also not the server or the TURN relay.
+- **Media with WebRTC**: DTLS-SRTP. The DTLS fingerprints are in the SDP, and the SDP is in
+  sealed messages. Thus nobody without the pair key can put itself between the devices, also
+  not the server.
+- **Media through the relay**: AES-256-GCM with a session key that only the two devices know
+  (it goes in a sealed message). The server sees the size and the time of the frames.
 - **Signaling**: AES-256-GCM with a random 96-bit IV. The server sees only the channel
   identifiers, the size and the time of the messages, and the IP addresses of the clients.
-- **Replay**: the server can send an old message again. The devices ignore a known message
-  identifier, and they ignore SDP and ICE for a different `sid`. An old `hello` can close a
-  session; the monitor then starts a new one. The server can always stop the service, thus
-  this is not a new risk.
+- **Replay**: the server can send an old signaling message again. The devices ignore a known
+  message identifier, and they ignore SDP, ICE and relay messages for a different `sid`. An old
+  `hello` can close a session; the monitor then starts a new one. The server can always stop
+  the service, thus this is not a new risk. Relay frames have a counter (see above).
 - **Keys at rest**: the pair keys are non-extractable `CryptoKey` objects in IndexedDB. A script
   on the same origin can use them, but it cannot read them.
 - **Web page**: a strict Content Security Policy (`default-src 'self'`, no inline scripts),
-  `Referrer-Policy: no-referrer`, `frame-ancestors 'none'`. The `/ws` endpoint refuses other
+  `Referrer-Policy: no-referrer`, `frame-ancestors 'none'`. `/ws` and `/media` refuse other
   origins.
-- **TURN**: the credentials are temporary (48 h, HMAC of coturn `use-auth-secret`). Each
-  visitor of the site can get them, thus coturn refuses relays to private networks (unless
-  `KAMEROUN_TURN_ALLOW_PRIVATE_PEERS=true`), refuses TCP relays and limits the allocations.
-  `/api/ice` has a rate limit of 60 requests each minute for each IP address.
+- **Abuse of the relay**: each visitor can open a relay channel. The limits for each IP
+  address and each connection (see above) limit the cost. The relay forwards only between
+  WebSockets of the site; it cannot send data to other hosts.
 - **What the operator of the server can know**: the IP addresses of the devices, when they
-  are online, and how many devices use the same channel. The operator cannot see or hear
-  the content.
+  are online, how many devices use the same channel, and the data rate of the relay. The
+  operator cannot see or hear the content.
 
 ## Known limits
 
@@ -131,6 +168,11 @@ additional data of AES-GCM is the channel identifier. The JSON (the "envelope") 
   camera page keeps the screen on (Wake Lock API) and has a black screen mode. The Android app
   (phase 2) will remove this limit.
 - A browser blocks the sound before the first tap on the page. The monitor shows a "Turn on
-  the sound" button. The camera shows a banner if it cannot play the voice of the parent.
-- Direct connections in the same LAN use host candidates. Some browsers hide the local IP
-  address behind an mDNS name; this works in most home networks.
+  the sound" button. The camera shows a banner if it cannot play the voice of the parent or
+  (without MediaStreamTrackProcessor) capture the sound for the relay.
+- Direct connections in the same LAN use host candidates. A browser without camera or
+  microphone permission hides the local IP address behind an mDNS name. If the network blocks
+  mDNS, the media goes through the relay.
+- The relay uses TCP. On a bad mobile network, the video can stop for a moment instead of a
+  lower quality. The delay is higher than with WebRTC (approximately 0.3 to 0.5 s).
+- WebCodecs is necessary for the relay (Chrome 94+, Safari 16.4+, Firefox 130+).

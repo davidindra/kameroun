@@ -32,7 +32,7 @@
     "Does this device have no camera, for example a computer? Show a QR code here and scan it with the camera phone.": "Nemá toto zařízení kameru, třeba počítač? Zobraz tu QR kód a naskenuj ho telefonem u miminka.",
     "Encrypted": "Šifrováno",
     "Encrypted, direct": "Šifrováno, napřímo",
-    "Encrypted, through the relay": "Šifrováno, přes relay server",
+    "Encrypted, through the server": "Šifrováno, přes server",
     "End-to-end encryption": "Šifrování end-to-end",
     "Full screen": "Celá obrazovka",
     "Go to the start page": "Na úvodní stránku",
@@ -96,7 +96,7 @@
     "The pairing failed": "Párování se nepovedlo",
     "The pairing failed. Try again with a new code.": "Párování se nepovedlo. Zkus to znovu s novým kódem.",
     "The screen stays on.": "Displej zůstane svítit.",
-    "The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, a relay server forwards them, but it cannot see or hear them.": "Obraz a zvuk jdou šifrovaně přímo mezi tvými zařízeními. Když přímé spojení nejde, přepošle je relay server, ale ani on je nevidí a neslyší.",
+    "The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.": "Obraz a zvuk jdou šifrovaně přímo mezi tvými zařízeními. Když přímé spojení nejde, přepošle je server, ale ani on je nevidí a neslyší.",
     "This code is from a camera. Scan the code on the monitor.": "Tento kód je z kamery. Naskenuj kód na monitoru.",
     "This code is from a monitor. Scan the code on the camera.": "Tento kód je z monitoru. Naskenuj kód na kameře.",
     "This device has no camera.": "Toto zařízení nemá kameru.",
@@ -111,7 +111,7 @@
     "Turn on the sound": "Zapnout zvuk",
     "Waiting for a monitor": "Čekám na monitor",
     "Watching, direct connection": "Sleduje, napřímo",
-    "Watching, through the relay": "Sleduje, přes relay server"
+    "Watching, through the server": "Sleduje, přes server"
   },
   "plurals": {
     "Live: {0} monitors": [

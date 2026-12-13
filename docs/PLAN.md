@@ -1,9 +1,10 @@
 # Kameroun: development plan
 
 **Status (2026-12-13):** Phase 1 (web MVP) is complete in the devenv: svc `kameroun`,
-https://david-homelab:32055. The end-to-end test passes (pairing, video, push to talk,
-reconnection, TURN relay). The tests on real phones and the first deployment are the next
-work. Phase 2 (Android) has not started.
+https://david-homelab:32055 and https://kameroun.davidindra.cz (reverse proxy). The TURN server
+was replaced by an own media relay over HTTPS. The end-to-end test passes (pairing, video,
+push to talk, reconnection, media relay, automatic change to the relay). The tests on real
+phones are in progress. Phase 2 (Android) has not started.
 
 ## Goals
 
@@ -13,8 +14,10 @@ work. Phase 2 (Android) has not started.
   and "Connect to a Kameroun".
 - Pairing with a QR code, no account. The devices remember the pair.
 - End-to-end encryption, also against the own server. The user must feel completely safe.
-- Direct connections in the LAN, automatic TURN relay through the internet.
-- One Docker image with the TURN server.
+- Direct connections in the LAN, automatic media relay through the server on the internet.
+- Only HTTPS is necessary: no TURN server and no UDP ports (decision of David, 2026-12-13:
+  a TURN server is difficult to operate on the infrastructure).
+- One Docker image.
 - An Android app with the same functions and better control of the camera (phase 2).
 - The user interface in Czech and English.
 
@@ -22,6 +25,7 @@ work. Phase 2 (Android) has not started.
 
 - Accounts, a cloud, recording or storage of video or sound.
 - Third-party services (public STUN servers, analytics, fonts from a CDN).
+- A TURN server.
 
 ## Phase 1: web MVP
 
@@ -29,10 +33,9 @@ work. Phase 2 (Android) has not started.
 
 - [x] Repository, language rules (ASD-STE100, Czech only in `web/src/locales/cs.json`),
       language check (git hooks, Claude Code hook, translation test).
-- [x] Server (.NET 10): signaling relay with presence and limits, `/api/ice` with temporary
-      TURN credentials (coturn `use-auth-secret`), `{host}` placeholder in the ICE URLs,
-      security headers (CSP), rate limits, static files with a single-page fallback.
-- [x] Server tests (xUnit): relay, presence, member rules, invalid input, TURN credentials.
+- [x] Server (.NET 10): signaling relay with presence and limits, security headers (CSP),
+      rate limits, static files with a single-page fallback.
+- [x] Server tests (xUnit): signaling relay, presence, member rules, invalid input, media relay.
 - [x] Cryptography: pairing room and key from the QR secret, ECDH P-256 + HKDF pair keys,
       AES-256-GCM sealed messages, safety code (four emoji). Tests (Vitest).
 - [x] Pairing in both directions: the camera shows the QR code and the monitor scans it, or
@@ -44,27 +47,33 @@ work. Phase 2 (Android) has not started.
       wake lock, name of the camera (sent to the monitors), list of monitors, remove a pair.
 - [x] Monitor: tiles for more cameras, automatic reconnection (presence, watchdog), sound with
       the autoplay rule, sound meter, push to talk, torch and switch camera on the camera,
-      full screen, "direct" or "relay" indicator, safety code, remove a pair.
+      full screen, "direct" or "server" indicator, safety code, remove a pair, connection log.
+- [x] Fix: the camera preview played the microphone (echo). The preview now has only video.
+- [x] Media relay instead of TURN: `/media` binary WebSocket relay on the server; WebCodecs
+      video (H.264, else VP8) and sound (Opus, else PCM); end-to-end encryption with a session
+      key and counter IVs; automatic change to the relay after 3 s and back to WebRTC; push to
+      talk and control frames through the relay. Tests (Vitest, xUnit, end to end with
+      `?server=1` and with WebRTC blocked on the monitor).
 - [x] Start page in Czech and English, dark design, PWA manifest and icons (`/?app` opens the
       last mode).
-- [x] End-to-end test with two headless browsers (`web/e2e/e2e.mjs`), also with a forced relay.
-- [x] Dockerfile with coturn and `docker/entrypoint.sh`, `deploy/compose.yml`. The entrypoint
-      and coturn options were tested in the devenv. The image build was not tested (the devenv
-      has no Docker).
+- [x] End-to-end test with two headless browsers (`web/e2e/e2e.mjs`): `E2E_NO_DIRECT=1`
+      blocks WebRTC on the monitor.
+- [x] Dockerfile (one HTTP port) and `deploy/compose.yml`. The image build was not tested (the
+      devenv has no Docker).
 
 ### In progress
 
-- [ ] Test on real phones (Android Chrome, iOS Safari) in the LAN of the devenv: the camera
-      quality, the sound of the baby, push to talk, the torch, the black screen, the wake lock,
-      a long night (battery, reconnection after a Wi-Fi change).
+- [ ] Test on real phones (Android Chrome, iOS Safari): the camera quality, the sound of the
+      baby, push to talk, the torch, the black screen, the wake lock, a long night (battery,
+      reconnection after a Wi-Fi change). First result: the connection was slow (cause not
+      known yet; the connection log will tell), and the camera preview made an echo (fixed).
+- [ ] Media relay on real networks: the delay, the quality on a mobile network, the data rate.
 
 ### Next
 
 - [ ] GitHub repository (David makes it), CI: build, tests, language check, image to GHCR.
-- [ ] Build the Docker image and deploy it (domain, reverse proxy with WebSocket, UDP
-      forward of 3478 and 49160-49200, `KAMEROUN_TURN_EXTERNAL_IP`). Test from a mobile network.
-- [ ] TURN over TLS (`turns:` on port 443 or 5349) for networks that block UDP and
-      non-standard ports.
+- [ ] Build the Docker image and deploy it (domain, reverse proxy with WebSocket). Test from a
+      mobile network.
 - [ ] Decide the license.
 
 ## Later (after the MVP)
@@ -73,6 +82,8 @@ work. Phase 2 (Android) has not started.
       with the screen off), optional vibration. (David: later.)
 - [ ] Service worker: offline start of the web client and faster load.
 - [ ] Quality settings: resolution and frame rate, a "sound only" mode to save battery and data.
+- [ ] Adaptive bit rate of the media relay (now a fixed 700 kbit/s; the relay only drops frames).
+- [ ] Optional STUN for direct internet connections (needs UDP, thus only as an option).
 - [ ] Stop the camera capture when no monitor is connected (save battery), start it at a hello.
 - [ ] Media Session API on the monitor (controls on the lock screen), background sound tests.
 - [ ] Rename a camera from the monitor; a local name for each pair.
@@ -85,6 +96,7 @@ The Android app is functionally equivalent to the web client and uses the same p
 (`docs/ARCHITECTURE.md`), thus an Android camera works with a web monitor and the opposite.
 
 - [ ] Kotlin, Jetpack Compose, the WebRTC library for Android (libwebrtc).
+- [ ] The media relay protocol (MediaCodec H.264 and Opus, the same frame encryption).
 - [ ] The same pairing (QR scan with CameraX/ML Kit, the same HKDF and AES-GCM), keys in the
       Android Keystore.
 - [ ] Camera as a foreground service: it works with the screen off.

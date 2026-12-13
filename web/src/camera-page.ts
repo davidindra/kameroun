@@ -133,7 +133,7 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
             h(
               "div",
               { class: "muted small" },
-              v.connected ? (v.path === "relay" ? t("Watching, through the relay") : t("Watching, direct connection")) : v.online ? t("Online") : t("Offline"),
+              v.connected ? (v.path === "server" ? t("Watching, through the server") : t("Watching, direct connection")) : v.online ? t("Online") : t("Offline"),
               v.talking ? ` · ${t("talking")}` : "",
             ),
           ),

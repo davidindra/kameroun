@@ -2,19 +2,20 @@
  * The camera side: it captures the video and the sound and sends them to each paired
  * monitor that asks for them. It keeps one RTCPeerConnection for each monitor.
  */
-import { CandidateQueue, iceConfig, pathKind, type CameraState, type ControlMessage, type PathKind } from "./rtc";
+import { CameraRelay, type RelayRequest } from "./relay";
+import { CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { cleanName } from "./pairing";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, updateSettings, type Pair } from "./store";
 
+/** One session with one monitor: WebRTC, the media relay, or both for a short time. */
 interface Session {
   sid: string;
-  pc: RTCPeerConnection;
-  dc: RTCDataChannel;
-  queue: CandidateQueue;
+  pc: RTCPeerConnection | null;
+  dc: RTCDataChannel | null;
+  queue: CandidateQueue | null;
   audio: HTMLAudioElement;
   talking: boolean;
-  path: PathKind | null;
 }
 
 export interface ViewerInfo {
@@ -40,11 +41,23 @@ export class CameraStation {
   private sessions = new Map<string, Session>();
   private pairs: Pair[] = [];
   private stopPairsWatch: (() => void) | null = null;
-  private statsTimer: ReturnType<typeof setInterval> | null = null;
   private deviceId = "";
   private stopped = false;
+  private readonly relay: CameraRelay;
 
-  constructor(private readonly onChange: () => void) {}
+  constructor(private readonly onChange: () => void) {
+    this.relay = new CameraRelay({
+      onControl: (channel, msg) => {
+        const s = this.sessions.get(channel);
+        if (s) this.control(s, msg);
+      },
+      onChange: () => this.onChange(),
+      onAudioBlocked: () => {
+        this.state.audioBlocked = true;
+        this.broadcastState();
+      },
+    });
+  }
 
   async start() {
     const settings = await getSettings();
@@ -52,7 +65,6 @@ export class CameraStation {
     await this.capture();
     await this.syncPairs();
     this.stopPairsWatch = onPairsChanged(() => void this.syncPairs());
-    this.statsTimer = setInterval(() => void this.updatePaths(), 5000);
   }
 
   stop() {
@@ -64,18 +76,20 @@ export class CameraStation {
     this.channels.forEach((c) => c.stop());
     this.channels.clear();
     this.stopPairsWatch?.();
-    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.relay.stopAll();
     this.releaseCapture();
   }
 
   viewers(): ViewerInfo[] {
     return this.pairs.map((pair) => {
       const s = this.sessions.get(pair.channel);
+      const direct = s?.pc?.connectionState === "connected";
+      const server = this.relay.active(pair.channel);
       return {
         pair,
         online: (this.presence.get(pair.channel) ?? 0) > 0,
-        connected: s?.pc.connectionState === "connected",
-        path: s?.path ?? null,
+        connected: direct || server,
+        path: direct ? "direct" : server ? "server" : null,
         talking: s?.talking ?? false,
       };
     });
@@ -107,11 +121,12 @@ export class CameraStation {
     const audio = stream.getAudioTracks()[0] ?? null;
     // Give the new tracks to the existing connections, without a new negotiation.
     for (const s of this.sessions.values()) {
-      for (const t of s.pc.getTransceivers()) {
+      for (const t of s.pc?.getTransceivers() ?? []) {
         const kind = t.receiver.track.kind;
         void t.sender.replaceTrack(kind === "video" ? video : audio).catch(() => {});
       }
     }
+    this.relay.setStream(stream);
     this.onChange();
   }
 
@@ -168,6 +183,7 @@ export class CameraStation {
   /** Plays the sound again after a tap, if the browser blocked the autoplay. */
   unblockAudio() {
     for (const s of this.sessions.values()) void s.audio.play().catch(() => {});
+    this.relay.resumeAudio();
     this.state.audioBlocked = false;
     this.broadcastState();
   }
@@ -222,13 +238,19 @@ export class CameraStation {
         await this.startSession(channel, sid);
         break;
       case "answer":
-        if (s?.sid === sid && typeof m.sdp === "string" && s.pc.signalingState === "have-local-offer") {
+        if (s?.pc && s.sid === sid && typeof m.sdp === "string" && s.pc.signalingState === "have-local-offer") {
           await s.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
-          await s.queue.flush();
+          await s.queue?.flush();
         }
         break;
       case "ice":
-        if (s?.sid === sid && m.c && typeof m.c === "object") await s.queue.add(m.c as RTCIceCandidateInit);
+        if (s?.sid === sid && m.c && typeof m.c === "object") await s.queue?.add(m.c as RTCIceCandidateInit);
+        break;
+      case "relay":
+        await this.startRelay(channel, sid, m as unknown as RelayRequest);
+        break;
+      case "relay-stop":
+        if (s?.sid === sid) this.relay.remove(channel);
         break;
       case "bye":
         if (s?.sid === sid) this.closeSession(channel);
@@ -244,7 +266,7 @@ export class CameraStation {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
     this.closeSession(channel);
-    const pc = new RTCPeerConnection(await iceConfig());
+    const pc = new RTCPeerConnection(rtcConfig);
     const stream = this.stream ?? new MediaStream();
     const video = stream.getVideoTracks()[0];
     const audio = stream.getAudioTracks()[0];
@@ -252,12 +274,18 @@ export class CameraStation {
     // "sendrecv": the monitor can send the voice of the parent on the same transceiver.
     pc.addTransceiver(audio ?? "audio", { direction: "sendrecv", streams: [stream] });
     const dc = pc.createDataChannel("control", { negotiated: true, id: 0 });
-    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, path: null };
+    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false };
     s.audio.autoplay = true;
     this.sessions.set(channel, s);
 
     dc.onopen = () => this.sendState(s);
-    dc.onmessage = (e) => this.control(s, e.data);
+    dc.onmessage = (e) => {
+      try {
+        this.control(s, JSON.parse(String(e.data)) as ControlMessage);
+      } catch {
+        // Ignore a message that is not valid.
+      }
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) void ch.send("ice", { sid, c: e.candidate.toJSON() });
     };
@@ -270,11 +298,10 @@ export class CameraStation {
       });
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        // The monitor starts a new connection. Do not keep the old one.
-        if (this.sessions.get(channel) === s) this.closeSession(channel);
+      // A failed WebRTC connection does not end the session: the monitor can use the relay.
+      if (pc.connectionState === "failed" && this.sessions.get(channel) === s && !this.relay.has(channel)) {
+        s.pc?.close();
       }
-      if (pc.connectionState === "connected") void this.updatePaths();
       this.onChange();
     };
 
@@ -284,23 +311,39 @@ export class CameraStation {
     this.onChange();
   }
 
+  /** Starts the media relay for a monitor that cannot connect with WebRTC. */
+  private async startRelay(channel: string, sid: string, request: RelayRequest) {
+    const ch = this.channels.get(channel);
+    if (!ch || !sid || this.stopped) return;
+    let s = this.sessions.get(channel);
+    if (s?.sid !== sid) {
+      this.closeSession(channel);
+      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false };
+      this.sessions.set(channel, s);
+    }
+    const valid = Array.isArray(request.video) && Array.isArray(request.audio) && Array.isArray(request.talk);
+    const ready = valid ? await this.relay.add(channel, sid, request) : null;
+    if (!ready) {
+      await ch.send("relay-fail", { sid, reason: "codec" });
+      return;
+    }
+    await ch.send("relay-ready", { sid, ...ready });
+    this.sendState(s);
+    this.onChange();
+  }
+
   private closeSession(channel: string) {
     const s = this.sessions.get(channel);
     if (!s) return;
     this.sessions.delete(channel);
-    s.dc.close();
-    s.pc.close();
+    s.dc?.close();
+    s.pc?.close();
     s.audio.srcObject = null;
+    this.relay.remove(channel);
     this.onChange();
   }
 
-  private control(s: Session, data: unknown) {
-    let msg: ControlMessage;
-    try {
-      msg = JSON.parse(String(data));
-    } catch {
-      return;
-    }
+  private control(s: Session, msg: ControlMessage) {
     if (msg.type === "torch") void this.setTorch(!!msg.on);
     else if (msg.type === "switch") void this.switchCamera();
     else if (msg.type === "talk") {
@@ -312,27 +355,14 @@ export class CameraStation {
   }
 
   private sendState(s: Session) {
-    if (s.dc.readyState !== "open") return;
     const { torch, torchAvailable, canSwitch, audioBlocked } = this.state;
     const msg: ControlMessage = { type: "state", state: { torch, torchAvailable, canSwitch, audioBlocked } };
-    s.dc.send(JSON.stringify(msg));
+    if (s.dc?.readyState === "open") s.dc.send(JSON.stringify(msg));
+    for (const [channel, x] of this.sessions) if (x === s) this.relay.sendControl(channel, msg);
   }
 
   private broadcastState() {
     this.sessions.forEach((s) => this.sendState(s));
     this.onChange();
-  }
-
-  private async updatePaths() {
-    let changed = false;
-    for (const s of this.sessions.values()) {
-      if (s.pc.connectionState !== "connected") continue;
-      const path = await pathKind(s.pc).catch(() => null);
-      if (path !== s.path) {
-        s.path = path;
-        changed = true;
-      }
-    }
-    if (changed) this.onChange();
   }
 }

@@ -1,6 +1,6 @@
 using System.Net;
 using System.Threading.RateLimiting;
-using Kameroun.Ice;
+using Kameroun.Relay;
 using Kameroun.Signaling;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
@@ -10,8 +10,7 @@ var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
 
 builder.Services.AddSingleton<SignalingHub>();
-builder.Services.AddSingleton(IceOptions.FromConfiguration(config));
-builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<MediaRelay>();
 
 // Behind a reverse proxy, the client address comes from X-Forwarded-For.
 // Trust the header only when the operator tells us to (KAMEROUN_TRUST_PROXY=true).
@@ -31,7 +30,7 @@ builder.Services.AddRateLimiter(o =>
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     o.AddPolicy("per-address", ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1) }));
 });
 
 var app = builder.Build();
@@ -53,23 +52,21 @@ app.Use(async (ctx, next) =>
 app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 
-app.MapGet("/api/health", (SignalingHub hub) => Results.Ok(new { status = "ok", connections = hub.ConnectionCount }));
+app.MapGet("/api/health", (SignalingHub hub, MediaRelay relay) =>
+    Results.Ok(new { status = "ok", connections = hub.ConnectionCount, relayed = relay.MemberCount }));
 
-app.MapGet("/api/ice", (IceOptions options, TimeProvider time, HttpContext ctx) =>
+// A cross-site page must not use the signaling server or the media relay of this instance.
+static bool SameOrigin(HttpContext ctx)
 {
-    ctx.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(IceServers.Create(options, time.GetUtcNow(), ctx.Request.Host.Host));
-}).RequireRateLimiting("per-address");
+    var origin = ctx.Request.Headers.Origin.ToString();
+    return origin.Length == 0 || (Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+        && string.Equals(uri.Authority, ctx.Request.Host.Value, StringComparison.OrdinalIgnoreCase));
+}
 
 app.Map("/ws", async (HttpContext ctx, SignalingHub hub) =>
 {
     if (!ctx.WebSockets.IsWebSocketRequest) return Results.BadRequest();
-
-    // A cross-site page must not use the signaling server of this instance.
-    var origin = ctx.Request.Headers.Origin.ToString();
-    if (origin.Length > 0 && (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
-            || !string.Equals(originUri.Authority, ctx.Request.Host.Value, StringComparison.OrdinalIgnoreCase)))
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!SameOrigin(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     var address = ctx.Connection.RemoteIpAddress?.ToString() ?? IPAddress.None.ToString();
     if (!hub.TryReserveAddress(address)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
@@ -83,7 +80,29 @@ app.Map("/ws", async (HttpContext ctx, SignalingHub hub) =>
         hub.ReleaseAddress(address);
     }
     return Results.Empty;
-});
+}).RequireRateLimiting("per-address");
+
+// The media relay: one WebSocket for each device and session, "/media?ch=<channel>".
+app.Map("/media", async (HttpContext ctx, SignalingHub hub, MediaRelay relay) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest) return Results.BadRequest();
+    if (!SameOrigin(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var channel = ctx.Request.Query["ch"].ToString();
+    if (!SignalingHub.IsValidChannelId(channel)) return Results.BadRequest();
+
+    var address = ctx.Connection.RemoteIpAddress?.ToString() ?? IPAddress.None.ToString();
+    if (!hub.TryReserveAddress(address)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+    try
+    {
+        using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+        await relay.RunAsync(channel, socket, ctx.RequestAborted);
+    }
+    finally
+    {
+        hub.ReleaseAddress(address);
+    }
+    return Results.Empty;
+}).RequireRateLimiting("per-address");
 
 // The web client is a single-page application. Vite puts a content hash into the names of
 // the files in /assets/, thus the browser can keep them for a long time.

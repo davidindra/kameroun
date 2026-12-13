@@ -1,19 +1,11 @@
-# Kameroun with the embedded TURN server.
-# 1. Put a reverse proxy with TLS (and WebSocket support) in front of port 8080.
-# 2. Open (forward) UDP and TCP 3478 and UDP 49160-49200 to this host.
-# 3. Set KAMEROUN_TURN_EXTERNAL_IP to the public IP address if the host is behind NAT.
+# Kameroun behind a reverse proxy with TLS. The proxy must forward WebSocket connections
+# (/ws and /media). Nothing more is necessary: no TURN server and no UDP ports.
 services:
   kameroun:
     image: ghcr.io/OWNER/kameroun:latest
     # build: ..
     restart: unless-stopped
-    # Host networking: the TURN relay uses a range of UDP ports, and Docker port mapping
-    # of a large UDP range is slow.
-    network_mode: host
+    ports:
+      - "127.0.0.1:8080:8080"
     environment:
-      ASPNETCORE_URLS: "http://0.0.0.0:8080"
       KAMEROUN_TRUST_PROXY: "true"
-      # KAMEROUN_TURN_EXTERNAL_IP: "203.0.113.10"
-      # KAMEROUN_TURN_ALLOW_PRIVATE_PEERS: "false"
-    volumes:
-      - ./data:/data
