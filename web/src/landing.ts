@@ -47,7 +47,9 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
       h("span", { class: "step-body" }, h("strong", {}, title), h("span", {}, text)),
     );
 
-  const chip = (icon: string, text: string) => h("li", { class: "chip" }, svg(icon), text);
+  const feature = (icon: string, title: string, text: string) =>
+    h("li", { class: "feature" }, h("span", { class: "feature-icon" }, svg(icon)), h("strong", {}, title), h("span", {}, text));
+  const tip = (icon: string, text: string) => h("li", {}, h("span", { class: "tip-icon" }, svg(icon)), h("span", {}, text));
 
   const hero = h("div", { class: "hero-art", "aria-hidden": "true" });
   hero.innerHTML = HERO_SVG;
@@ -85,24 +87,30 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
       ),
       h(
         "ul",
-        { class: "chips" },
-        chip(icons.lock, t("End-to-end encrypted")),
-        chip(icons.qr, t("No account")),
-        chip(icons.moon, t("Made for the night")),
-        chip(icons.headphones, t("Nothing is recorded")),
+        { class: "features" },
+        feature(icons.lock, t("Encrypted"), t("End to end. The server cannot see or hear anything.")),
+        feature(icons.qr, t("No account"), t("No registration, no password.")),
+        feature(icons.moon, t("Made for the night"), t("Black screen, torch, sound meter.")),
+        feature(icons.headphones, t("Nothing is recorded"), t("The video and the sound are not kept.")),
       ),
       h(
         "details",
         { class: "more-info" },
-        h("summary", {}, t("Tips and security")),
+        h(
+          "summary",
+          {},
+          h("span", { class: "tip-icon" }, svg(icons.info)),
+          h("span", { class: "more-title" }, t("Tips and security")),
+          h("span", { class: "chevron" }, svg(icons.chevron)),
+        ),
         h(
           "ul",
           {},
-          h("li", {}, t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.")),
-          h("li", {}, t("No registration, no e-mail and no password. The key of the connection is only in the QR code and on your devices.")),
-          h("li", {}, t("Connect the camera phone to a charger.")),
-          h("li", {}, t("Keep Kameroun open on the camera phone. A browser cannot use the camera when the screen is off, thus Kameroun keeps the screen on and can make it black.")),
-          h("li", {}, t("Add Kameroun to the home screen: then it opens like an app.")),
+          tip(icons.lock, t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.")),
+          tip(icons.qr, t("No registration, no e-mail and no password. The key of the connection is only in the QR code and on your devices.")),
+          tip(icons.plug, t("Connect the camera phone to a charger.")),
+          tip(icons.screenOn, t("Keep Kameroun open on the camera phone. A browser cannot use the camera when the screen is off, thus Kameroun keeps the screen on and can make it black.")),
+          tip(icons.plus, t("Add Kameroun to the home screen: then it opens like an app.")),
         ),
       ),
     ),

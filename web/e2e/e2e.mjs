@@ -236,12 +236,29 @@ try {
   const a1 = await pixels();
   await new Promise((r) => setTimeout(r, 1500));
   check(a1 === (await pixels()), "sound only: no new video frames");
+  check(await mon.page.$eval(".tile-status", (e) => e.dataset.kind === "audio"), "sound only: the equalizer shows");
+  await shot(mon.page, "10-monitor-audio-only");
   await setQuality("saver");
   await new Promise((r) => setTimeout(r, 2500));
   const s1 = await pixels();
   await new Promise((r) => setTimeout(r, 1500));
   check(s1 !== (await pixels()), `saver: the video plays again (${s1.split(":")[1]})`);
   await setQuality("normal");
+
+  step("state animations: camera offline, then connecting");
+  await cam.page.goto(base);
+  await mon.page.waitForSelector('.tile-status[data-kind="offline"]', { timeout: 15_000 });
+  check(true, "the monitor shows the offline animation");
+  await shot(mon.page, "11-monitor-offline");
+  await cam.page.goto(`${base}/camera`);
+  await mon.page
+    .waitForSelector('.tile-status[data-kind="connecting"]', { timeout: 15_000 })
+    .then(async () => {
+      check(true, "the monitor shows the connecting animation");
+      await shot(mon.page, "12-monitor-connecting");
+    })
+    .catch(() => console.log("  (the connecting state was too short for a screenshot)"));
+  await waitLive(mon.page, 40_000);
 
   step("unpair from the monitor");
   await mon.page.click('[data-testid="more"]');

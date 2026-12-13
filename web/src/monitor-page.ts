@@ -52,7 +52,18 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const status = h("div", { class: "tile-status" });
   const statusText = h("p", {});
   const retryBtn = h("button", { class: "btn small" }, t("Try again"));
-  status.append(statusText, retryBtn);
+  // A large animation shows the state: a text alone is easy to miss on a dark screen.
+  const statusArt = h(
+    "div",
+    { class: "status-art", "aria-hidden": "true" },
+    h("span", { class: "ripple" }),
+    h("span", { class: "ripple" }),
+    h("span", { class: "ripple" }),
+    h("span", { class: "orbit" }),
+    h("span", { class: "status-icon" }, svg(icons.camera)),
+    h("span", { class: "eq" }, ...Array.from({ length: 7 }, (_, i) => h("i", { style: `--i:${i}` }))),
+  );
+  status.append(statusArt, statusText, retryBtn);
   const name = h("div", { class: "hud-name" });
   const path = h("span", { class: "path" });
   const meter = h("div", { class: "meter-bar" });
@@ -93,7 +104,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const bar = h("div", { class: "hud hud-bar" }, soundBtn, talkBtn, rotateBtn, qualityBtn, fullBtn, screenBtn, moreBtn);
   const stage = h("main", { class: "stage tile" }, media, status, notice, lowBattery, talkPill, unmute, hudTop, bar, empty);
   root.append(stage);
-  autoHide(ctx, stage, () => menuOpen() || talking() || stage.dataset.status !== "live" || !unmute.hidden);
+  const showControls = autoHide(ctx, stage, () => menuOpen() || talking() || stage.dataset.status !== "live" || !unmute.hidden);
 
   // ---- actions ----
   const onPaired = (pair: Pair) => {
@@ -324,6 +335,8 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     if (el === f.video && f.video.paused && f.stream) void f.video.play().catch(() => {});
     media.dataset.rotation = String(view.pair.rotation ?? 0);
 
+    // Show the controls when the camera is not live: the user must see the name and "More".
+    if (view.status !== "live" && stage.dataset.status !== view.status) showControls();
     stage.dataset.status = view.status;
     name.textContent = view.pair.peerName || t("Camera");
     path.textContent = view.status === "live" ? (view.path === "server" ? t("Encrypted, through the server") : t("Encrypted, direct")) : t("Encrypted");
@@ -332,6 +345,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     statusText.textContent =
       view.status === "offline" ? t("The camera is offline") : view.status === "connecting" ? t("Connecting…") : audioOnly ? t("Sound only") : "";
     retryBtn.hidden = view.status !== "offline";
+    status.dataset.kind = view.status === "live" ? (audioOnly ? "audio" : "") : view.status;
     status.hidden = view.status === "live" && !audioOnly;
 
     const b = view.status === "live" ? view.state.battery : undefined;
@@ -369,6 +383,8 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
       for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
       const level = Math.min(1, Math.sqrt(peak / 128) * 1.2);
       meter.style.width = `${Math.round(level * 100)}%`;
+      // The equalizer of "Sound only" moves with the real sound level.
+      status.style.setProperty("--level", level.toFixed(2));
       meter.dataset.loud = level > 0.6 ? "1" : "";
     }
     frame = requestAnimationFrame(loop);
