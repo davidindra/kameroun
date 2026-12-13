@@ -67,6 +67,22 @@ async function waitLive(page, ms = 30_000) {
   );
 }
 
+/** Opens "More" > "Technical information" on the monitor, checks it, returns the log. */
+async function techInfo(shotName) {
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="tech-info"]');
+  await mon.page.click('[data-testid="tech-info"]');
+  // Wait for the second update: then the bit rates have values.
+  await mon.page.waitForFunction(() => /kbit\/s/.test(document.querySelector(".tech")?.textContent ?? ""), { timeout: 5000 });
+  const text = await mon.page.$eval(".tech", (e) => e.innerText);
+  const sections = await mon.page.$$eval(".tech section", (list) => list.length);
+  check(sections >= 2, `technical information (${sections} sections, ${text.split("\n").length} lines)`);
+  await shot(mon.page, shotName);
+  const log = await mon.page.$eval('[data-testid="connection-log"]', (e) => e.textContent);
+  await mon.page.keyboard.press("Escape");
+  return log;
+}
+
 const cam = await device("camera");
 const mon = await device("monitor");
 try {
@@ -123,10 +139,8 @@ try {
   await mon.page.reload();
   await waitLive(mon.page);
   check(true, `live again after the reload of the monitor, ${((Date.now() - t0) / 1000).toFixed(1)} s from the reload`);
-  await mon.page.click('.tile [aria-label="Details"], .tile [aria-label="Podrobnosti"]');
-  const log = await mon.page.$eval('[data-testid="connection-log"]', (e) => e.textContent);
+  const log = await techInfo("08-monitor-tech");
   console.log(log.split("\n").map((l) => `    ${l}`).join("\n"));
-  await mon.page.keyboard.press("Escape");
 
   step("camera reload");
   await cam.page.reload();
@@ -162,10 +176,12 @@ try {
     .then(() => check(true, "the camera shows the server path"))
     .catch(() => check(false, "the camera shows the server path"));
 
+  await techInfo("09-monitor-tech-server");
+
   step("unpair from the monitor");
-  await mon.page.click('.tile [aria-label="Details"], .tile [aria-label="Podrobnosti"]');
-  await mon.page.waitForSelector(".dialog .btn.danger");
-  await mon.page.click(".dialog .btn.danger");
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="unpair"]');
+  await mon.page.click('[data-testid="unpair"]');
   await mon.page.waitForSelector(".dialog .row .btn.danger");
   await mon.page.click(".dialog .row .btn.danger");
   await mon.page.waitForSelector(".empty:not([hidden])", { timeout: 10_000 });

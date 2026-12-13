@@ -2,7 +2,9 @@
  * The camera side: it captures the video and the sound and sends them to each paired
  * monitor that asks for them. It keeps one RTCPeerConnection for each monitor.
  */
+import { t } from "./i18n";
 import { CameraRelay, type RelayRequest } from "./relay";
+import { bytes, duration, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
 import { CandidateQueue, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { cleanName } from "./pairing";
@@ -16,6 +18,7 @@ interface Session {
   queue: CandidateQueue | null;
   audio: HTMLAudioElement;
   talking: boolean;
+  started: number;
 }
 
 export interface ViewerInfo {
@@ -223,6 +226,64 @@ export class CameraStation {
     for (const ch of this.channels.values()) void ch.send("meta", { name: cameraName });
   }
 
+  /** Technical information about the connection to one monitor, and about the capture. */
+  async techInfo(channel: string, rates: Rates): Promise<Section[]> {
+    const s = this.sessions.get(channel);
+    const viewer = this.viewers().find((v) => v.pair.channel === channel);
+    const sections: Section[] = [
+      {
+        title: t("Connection"),
+        rows: [
+          [t("Path"), viewer?.path === "direct" ? t("direct (WebRTC)") : viewer?.path === "server" ? t("through the server (media relay)") : "—"],
+          [t("Signaling server"), signalingState()],
+          [t("Monitor at the server"), yesNo(!!viewer?.online)],
+          [t("Session"), s?.sid ?? "—"],
+          [t("Session length"), duration(s?.started ?? 0)],
+          [t("Paired"), viewer ? new Date(viewer.pair.created).toLocaleString() : "—"],
+        ],
+      },
+    ];
+    const video = this.stream?.getVideoTracks()[0];
+    const audio = this.stream?.getAudioTracks()[0];
+    const vs = video?.getSettings();
+    const as = audio?.getSettings();
+    sections.push({
+      title: t("Capture"),
+      rows: [
+        [t("Camera"), video ? `${video.label || "?"}${vs?.facingMode ? ` (${vs.facingMode})` : ""}` : "—"],
+        [t("Resolution"), vs?.width ? `${vs.width}x${vs.height}` : "—"],
+        [t("Frame rate"), vs?.frameRate ? `${Math.round(vs.frameRate)} fps` : "—"],
+        [t("Torch"), this.state.torchAvailable ? yesNo(!!this.state.torch) : t("not available")],
+        [t("Microphone"), audio?.label || "—"],
+        [t("Sample rate"), as?.sampleRate ? `${as.sampleRate} Hz` : "—"],
+        [
+          t("Echo cancellation / noise suppression / gain control"),
+          as ? `${yesNo(!!as.echoCancellation)} / ${yesNo(!!as.noiseSuppression)} / ${yesNo(!!as.autoGainControl)}` : "—",
+        ],
+      ],
+    });
+    if (s?.pc) sections.push(...(await webrtcSections(s.pc, rates)));
+    const r = this.relay.stats(channel);
+    if (r) {
+      sections.push({
+        title: t("Media relay"),
+        rows: [
+          [t("WebSocket"), r.socketOpen ? t("connected") : t("disconnected")],
+          [t("Codecs"), `${r.video}, ${r.audio}; ${t("talk")}: ${r.talk}`],
+          [t("Resolution"), r.size || "—"],
+          [t("Bit rate"), rates.rate("relay-out", r.bytesSent)],
+          [t("Received / sent"), `${bytes(r.bytesReceived)} / ${bytes(r.bytesSent)}`],
+          [t("Sent frames"), String(r.framesSent)],
+          [t("Dropped frames"), String(r.framesDropped)],
+          [t("Send buffer"), bytes(r.buffered)],
+          [t("Refused frames"), String(r.refused)],
+          [t("Relay length"), duration(r.started)],
+        ],
+      });
+    }
+    return sections;
+  }
+
   async unpair(channel: string) {
     await this.channels.get(channel)?.send("unpair");
     this.closeSession(channel);
@@ -274,7 +335,7 @@ export class CameraStation {
     // "sendrecv": the monitor can send the voice of the parent on the same transceiver.
     pc.addTransceiver(audio ?? "audio", { direction: "sendrecv", streams: [stream] });
     const dc = pc.createDataChannel("control", { negotiated: true, id: 0 });
-    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false };
+    const s: Session = { sid, pc, dc, queue: new CandidateQueue(pc), audio: new Audio(), talking: false, started: Date.now() };
     s.audio.autoplay = true;
     this.sessions.set(channel, s);
 
@@ -318,7 +379,7 @@ export class CameraStation {
     let s = this.sessions.get(channel);
     if (s?.sid !== sid) {
       this.closeSession(channel);
-      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false };
+      s = { sid, pc: null, dc: null, queue: null, audio: new Audio(), talking: false, started: Date.now() };
       this.sessions.set(channel, s);
     }
     const valid = Array.isArray(request.video) && Array.isArray(request.audio) && Array.isArray(request.talk);

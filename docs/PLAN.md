@@ -48,6 +48,10 @@ phones are in progress. Phase 2 (Android) has not started.
 - [x] Monitor: tiles for more cameras, automatic reconnection (presence, watchdog), sound with
       the autoplay rule, sound meter, push to talk, torch and switch camera on the camera,
       full screen, "direct" or "server" indicator, safety code, remove a pair, connection log.
+- [x] "More" menu (three dots) on the monitor and the camera: technical information (path,
+      signaling, WebRTC states, candidates, round-trip time, codecs, resolution, frame rate,
+      bit rates, lost packets, media relay counters, capture settings; it updates each second,
+      with the connection log), safety code, remove the pairing.
 - [x] Fix: the camera preview played the microphone (echo). The preview now has only video.
 - [x] Media relay instead of TURN: `/media` binary WebSocket relay on the server; WebCodecs
       video (H.264, else VP8) and sound (Opus, else PCM); end-to-end encryption with a session

@@ -3,7 +3,9 @@
  * plays the sound. The parent can talk to the camera (push to talk) and control the torch.
  */
 import { cleanName } from "./pairing";
+import { t } from "./i18n";
 import { MonitorRelay, relayRequest, type RelayReady } from "./relay";
+import { age, bytes, duration, signalingState, webrtcSections, yesNo, type Rates, type Section } from "./tech";
 import { CandidateQueue, forceServer, rtcConfig, type CameraState, type ControlMessage, type PathKind } from "./rtc";
 import { SecureChannel, type Envelope } from "./secure-channel";
 import { deletePair, getSettings, listPairs, onPairsChanged, updatePair, type Pair } from "./store";
@@ -394,6 +396,55 @@ export class MonitorStation {
   retry(channel: string) {
     const c = this.connections.get(channel);
     if (c) void this.hello(c);
+  }
+
+  /** Technical information about the connection to one camera. */
+  async techInfo(channel: string, rates: Rates): Promise<Section[]> {
+    const c = this.connections.get(channel);
+    if (!c) return [];
+    const v = c.view;
+    const sections: Section[] = [
+      {
+        title: t("Connection"),
+        rows: [
+          [t("Path"), v.path === "direct" ? t("direct (WebRTC)") : v.path === "server" ? t("through the server (media relay)") : "—"],
+          [t("Status"), v.status === "live" ? t("live") : v.status === "connecting" ? t("connecting") : t("offline")],
+          [t("Signaling server"), signalingState()],
+          [t("Camera at the server"), yesNo(c.presence > 0)],
+          [t("Session"), c.sid || "—"],
+          [t("Session length"), duration(c.helloAt)],
+          [t("Paired"), new Date(v.pair.created).toLocaleString()],
+        ],
+      },
+    ];
+    if (c.pc) sections.push(...(await webrtcSections(c.pc, rates)));
+    if (c.relay) {
+      const r = c.relay.stats();
+      sections.push({
+        title: t("Media relay"),
+        rows: [
+          [t("WebSocket"), r.socketOpen ? t("connected") : t("disconnected")],
+          [t("Codecs"), `${r.video}, ${r.audio}; ${t("talk")}: ${r.talk}`],
+          [t("Resolution"), r.width ? `${r.width}x${r.height}` : "—"],
+          [t("Bit rate"), rates.rate("relay-in", r.bytesReceived)],
+          [t("Received / sent"), `${bytes(r.bytesReceived)} / ${bytes(r.bytesSent)}`],
+          [t("Video frames"), t("{0} received, {1} key frames, {2} shown", r.videoFrames, r.keyFrames, r.decoded)],
+          [t("Sound packets"), String(r.audioPackets)],
+          [t("Lost frames (gaps)"), String(r.gaps)],
+          [t("Key frame requests"), String(r.keyRequests)],
+          [t("Refused frames"), String(r.refused)],
+          [t("Last media"), age(r.lastMedia)],
+          [t("Relay length"), duration(r.started)],
+        ],
+      });
+    } else if (c.relayAt) {
+      sections.push({ title: t("Media relay"), rows: [[t("Status"), t("requested {0}", age(c.relayAt))]] });
+    }
+    return sections;
+  }
+
+  connectionLog(channel: string): string[] {
+    return this.connections.get(channel)?.view.log ?? [];
   }
 
   async unpair(channel: string) {

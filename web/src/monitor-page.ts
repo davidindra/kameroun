@@ -3,7 +3,8 @@ import { t } from "./i18n";
 import { icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
 import { updateSettings, type Pair } from "./store";
-import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
+import { techDialog } from "./tech";
+import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, popupMenu, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
 import { h, svg } from "./util";
 
 interface Tile {
@@ -130,7 +131,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     tile.talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
 
     const fullBtn = h("button", { class: "icon-btn", "aria-label": t("Full screen"), onclick: () => void tile.el.requestFullscreen?.().catch(() => {}) }, svg(icons.fullscreen));
-    const moreBtn = h("button", { class: "icon-btn", "aria-label": t("Details"), onclick: () => cameraMenu(view.pair.channel) }, svg(icons.more));
+    const moreBtn: HTMLButtonElement = h("button", { class: "icon-btn", "aria-label": t("More"), "data-testid": "more", onclick: () => cameraMenu(moreBtn, view.pair.channel) }, svg(icons.more));
 
     tile.videoBox.append(video, tile.status, tile.unmuteOverlay);
     tile.el.append(
@@ -268,36 +269,29 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   frame = requestAnimationFrame(loop);
   ctx.cleanup(() => cancelAnimationFrame(frame));
 
-  function cameraMenu(channel: string) {
+  function cameraMenu(anchor: HTMLElement, channel: string) {
     const view = station.cameras().find((v) => v.pair.channel === channel);
     if (!view) return;
-    const close = dialog(
-      h(
-        "div",
-        { class: "stack" },
-        h("h2", {}, view.pair.peerName || t("Camera")),
-        safetyCodeBlock(view.pair),
-        h(
-          "details",
-          { class: "log" },
-          h("summary", {}, t("Connection log")),
-          h("pre", { "data-testid": "connection-log" }, view.log.join("\n") || "-"),
-        ),
-        h(
-          "button",
-          {
-            class: "btn danger",
-            onclick: async () => {
-              close();
-              if (await confirmDialog(t("Remove the pairing with {0}? You will need a new QR code to connect again.", view.pair.peerName || t("Camera")), t("Remove")))
-                await station.unpair(channel);
-            },
-          },
-          svg(icons.trash),
-          t("Remove the pairing"),
-        ),
-      ),
-    );
+    const name = view.pair.peerName || t("Camera");
+    popupMenu(anchor, [
+      {
+        label: t("Technical information"),
+        icon: icons.info,
+        testid: "tech-info",
+        action: () => techDialog(name, (rates) => station.techInfo(channel, rates), () => station.connectionLog(channel)),
+      },
+      { label: t("Safety code"), icon: icons.lock, action: () => dialog(h("div", { class: "stack" }, h("h2", {}, name), safetyCodeBlock(view.pair))) },
+      {
+        label: t("Remove the pairing"),
+        icon: icons.trash,
+        danger: true,
+        testid: "unpair",
+        action: async () => {
+          if (await confirmDialog(t("Remove the pairing with {0}? You will need a new QR code to connect again.", name), t("Remove")))
+            await station.unpair(channel);
+        },
+      },
+    ]);
   }
 
   render();

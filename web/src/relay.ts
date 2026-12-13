@@ -36,6 +36,10 @@ const dec = new TextDecoder();
 class Sender {
   private chain = Promise.resolve();
   private pending = 0;
+  /** Counters for the technical information. */
+  bytes = 0;
+  frames = 0;
+  dropped = 0;
 
   constructor(
     private readonly sealer: FrameSealer,
@@ -44,11 +48,18 @@ class Sender {
 
   /** Returns false if the frame was dropped because the connection is too slow. */
   send(frame: Frame): boolean {
-    if (!this.socket.open || this.socket.buffered > MAX_BUFFERED || this.pending > MAX_PENDING) return false;
+    if (!this.socket.open || this.socket.buffered > MAX_BUFFERED || this.pending > MAX_PENDING) {
+      this.dropped++;
+      return false;
+    }
     this.pending++;
     this.chain = this.chain
       .then(() => this.sealer.seal(frame))
-      .then((buf) => void this.socket.send(buf))
+      .then((buf) => {
+        this.bytes += buf.byteLength;
+        this.frames++;
+        this.socket.send(buf);
+      })
       .catch((e) => console.warn("kameroun: relay send", e))
       .finally(() => this.pending--);
     return true;
@@ -58,6 +69,9 @@ class Sender {
 /** Receives frames in order from one media socket. */
 class Receiver {
   private chain = Promise.resolve();
+  bytes = 0;
+  /** Frames that were not valid (wrong key, replay, different session). */
+  refused = 0;
 
   constructor(
     private readonly opener: FrameOpener,
@@ -65,10 +79,12 @@ class Receiver {
   ) {}
 
   receive(data: ArrayBuffer) {
+    this.bytes += data.byteLength;
     this.chain = this.chain
       .then(() => this.opener.open(data))
       .then((frame) => {
         if (frame) this.handle(frame);
+        else this.refused++;
       })
       .catch((e) => console.warn("kameroun: relay receive", e));
   }
@@ -93,8 +109,28 @@ interface CameraViewer {
   socket: MediaSocket;
   /** Do not send delta frames before the next key frame. */
   needKey: boolean;
+  videoCodec: string;
+  audioCodec: AudioCodec;
   talkCodec: AudioCodec;
   talk: AudioPlayback | null;
+  started: number;
+}
+
+/** Technical information about the relay of one monitor (camera side). */
+export interface CameraRelayStats {
+  socketOpen: boolean;
+  buffered: number;
+  video: string;
+  audio: AudioCodec;
+  talk: AudioCodec;
+  bytesSent: number;
+  framesSent: number;
+  framesDropped: number;
+  bytesReceived: number;
+  refused: number;
+  encoded: number;
+  size: string;
+  started: number;
 }
 
 /** The camera side: one shared encoder for all monitors that use the relay. */
@@ -122,6 +158,26 @@ export class CameraRelay {
     return this.viewers.has(channel);
   }
 
+  stats(channel: string): CameraRelayStats | null {
+    const v = this.viewers.get(channel);
+    if (!v) return null;
+    return {
+      socketOpen: v.socket.open,
+      buffered: v.socket.buffered,
+      video: v.videoCodec,
+      audio: v.audioCodec,
+      talk: v.talkCodec,
+      bytesSent: v.sender.bytes,
+      framesSent: v.sender.frames,
+      framesDropped: v.sender.dropped,
+      bytesReceived: v.receiver.bytes,
+      refused: v.receiver.refused,
+      encoded: this.video?.encoded ?? 0,
+      size: this.video?.size ?? "",
+      started: v.started,
+    };
+  }
+
   async add(channel: string, sid: string, request: RelayRequest): Promise<RelayReady | null> {
     this.remove(channel);
     const encVideo = await videoEncodeCodecs();
@@ -146,8 +202,11 @@ export class CameraRelay {
       sender: new Sender(new FrameSealer(key, channel, sid, Direction.CameraToMonitor), socket),
       receiver: new Receiver(new FrameOpener(key, channel, sid, Direction.MonitorToCamera), (f) => void this.receive(channel, f)),
       needKey: true,
+      videoCodec,
+      audioCodec,
       talkCodec: talk,
       talk: null,
+      started: Date.now(),
     };
     this.viewers.set(channel, viewer);
     await this.ensureCapture(videoCodec, audioCodec);
@@ -292,6 +351,10 @@ export class MonitorRelay {
   private capture: AudioCapture | null = null;
   private talking = false;
   private lastAudio = 0;
+  private receiver: Receiver | null = null;
+  private readonly started = Date.now();
+  /** Counters for the technical information. */
+  counts = { videoFrames: 0, keyFrames: 0, audioPackets: 0, gaps: 0 };
 
   static async create(
     channel: string,
@@ -305,9 +368,16 @@ export class MonitorRelay {
     let relay: MonitorRelay | null = null;
     const receiver = new Receiver(new FrameOpener(key, channel, sid, Direction.CameraToMonitor), (f) => {
       if (!relay) return;
-      if (f.gap) relay.video.lost();
-      if (f.kind === Kind.VideoKey || f.kind === Kind.VideoDelta) relay.video.push(f.kind === Kind.VideoKey, f.timestamp, f.data);
-      else if (f.kind === Kind.Audio) {
+      if (f.gap) {
+        relay.counts.gaps++;
+        relay.video.lost();
+      }
+      if (f.kind === Kind.VideoKey || f.kind === Kind.VideoDelta) {
+        relay.counts.videoFrames++;
+        if (f.kind === Kind.VideoKey) relay.counts.keyFrames++;
+        relay.video.push(f.kind === Kind.VideoKey, f.timestamp, f.data);
+      } else if (f.kind === Kind.Audio) {
+        relay.counts.audioPackets++;
         relay.lastAudio = Date.now();
         relay.audio.push(f.timestamp, f.data);
       } else if (f.kind === Kind.Control) {
@@ -319,6 +389,7 @@ export class MonitorRelay {
     const sender = new Sender(new FrameSealer(key, channel, sid, Direction.MonitorToCamera), socket);
     const video = new VideoPlayback(ready.video, () => relay?.sendControl({ type: "key" }));
     relay = new MonitorRelay(audio, sender, socket, video, ready);
+    relay.receiver = receiver;
     return relay;
   }
 
@@ -329,6 +400,26 @@ export class MonitorRelay {
 
   sendControl(msg: ControlMessage) {
     this.sender.send(controlFrame(msg));
+  }
+
+  /** Technical information about this relay session (monitor side). */
+  stats() {
+    return {
+      ...this.counts,
+      socketOpen: this.socket.open,
+      video: this.ready.video,
+      audio: this.ready.audio,
+      talk: this.ready.talk,
+      bytesReceived: this.receiver?.bytes ?? 0,
+      refused: this.receiver?.refused ?? 0,
+      bytesSent: this.sender.bytes,
+      decoded: this.video.decoded,
+      keyRequests: this.video.keyRequests,
+      width: this.video.canvas.width,
+      height: this.video.canvas.height,
+      lastMedia: this.lastMedia,
+      started: this.started,
+    };
   }
 
   /** Sends the voice of the parent while "on" is true. */

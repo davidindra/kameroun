@@ -54,7 +54,10 @@ export class VideoCapture {
   private readonly ctx2d = this.canvas.getContext("2d", { alpha: false })!;
   private encoder: VideoEncoder | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private size = "";
+  /** The encoded size, for example "960x540". */
+  size = "";
+  /** The number of encoded frames. */
+  encoded = 0;
   private keyRequested = true;
   private lastKey = 0;
 
@@ -117,6 +120,7 @@ export class VideoCapture {
       output: (chunk) => {
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
+        this.encoded++;
         this.onChunk(chunk.type === "key", chunk.timestamp, data);
       },
       error: (e) => {
@@ -146,6 +150,8 @@ export class VideoPlayback {
   private waitForKey = true;
   /** The time of the last frame that was shown. */
   lastFrame = 0;
+  decoded = 0;
+  keyRequests = 0;
 
   constructor(
     private readonly codec: string,
@@ -165,6 +171,7 @@ export class VideoPlayback {
         }
         this.ctx2d.drawImage(frame, 0, 0);
         frame.close();
+        this.decoded++;
         this.lastFrame = Date.now();
       },
       error: (e) => {
@@ -180,6 +187,7 @@ export class VideoPlayback {
   lost() {
     if (this.decoder?.state === "closed") this.reset();
     this.waitForKey = true;
+    this.keyRequests++;
     this.onNeedKeyFrame();
   }
 

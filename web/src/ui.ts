@@ -229,3 +229,56 @@ export function defaultName(role: Role): string {
   if (/Android/.test(ua)) return /Mobile/.test(ua) ? t("Android phone") : t("Android tablet");
   return t("Computer");
 }
+
+export interface MenuItem {
+  label: string;
+  icon?: string;
+  danger?: boolean;
+  testid?: string;
+  action(): void;
+}
+
+/** Shows a small menu below a button. A click outside or Escape closes it. */
+export function popupMenu(anchor: HTMLElement, items: MenuItem[]) {
+  document.querySelectorAll(".popup-menu").forEach((m) => m.remove());
+  const menu = h(
+    "div",
+    { class: "popup-menu", role: "menu" },
+    ...items.map((item) =>
+      h(
+        "button",
+        {
+          class: `menu-item ${item.danger ? "danger" : ""}`,
+          role: "menuitem",
+          "data-testid": item.testid,
+          onclick: () => {
+            close();
+            item.action();
+          },
+        },
+        item.icon ? svg(item.icon) : null,
+        item.label,
+      ),
+    ),
+  );
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("pointerdown", outside, true);
+    document.removeEventListener("keydown", onKey);
+  };
+  const outside = (e: Event) => {
+    if (!menu.contains(e.target as Node) && e.target !== anchor && !anchor.contains(e.target as Node)) close();
+  };
+  const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+  document.body.append(menu);
+  // Put the menu below the button, inside the window.
+  const r = anchor.getBoundingClientRect();
+  const w = menu.offsetWidth;
+  const hgt = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+  menu.style.top = `${r.bottom + 4 + hgt > window.innerHeight ? Math.max(8, r.top - hgt - 4) : r.bottom + 4}px`;
+  setTimeout(() => {
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", onKey);
+  });
+}

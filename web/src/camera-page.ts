@@ -3,7 +3,8 @@ import { CameraStation } from "./camera-station";
 import { plural, t } from "./i18n";
 import { icons } from "./icons";
 import { updateSettings, type Pair } from "./store";
-import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
+import { techDialog } from "./tech";
+import { confirmDialog, defaultName, dialog, keepScreenOn, pairedDialog, popupMenu, qrPanel, safetyCodeBlock, scanDialog, topBar, type PageContext } from "./ui";
 import { h, svg } from "./util";
 
 export async function cameraPage(root: HTMLElement, ctx: PageContext) {
@@ -137,7 +138,7 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
               v.talking ? ` · ${t("talking")}` : "",
             ),
           ),
-          h("button", { class: "icon-btn", "aria-label": t("Details"), onclick: () => peerMenu(v.pair) }, svg(icons.more)),
+          h("button", { class: "icon-btn", "aria-label": t("More"), onclick: (e: Event) => peerMenu(e.currentTarget as HTMLElement, v.pair) }, svg(icons.more)),
         ),
       ),
     );
@@ -163,28 +164,25 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
     }
   }
 
-  async function peerMenu(pair: Pair) {
-    const close = dialog(
-      h(
-        "div",
-        { class: "stack" },
-        h("h2", {}, pair.peerName || t("Monitor")),
-        safetyCodeBlock(pair),
-        h(
-          "button",
-          {
-            class: "btn danger",
-            onclick: async () => {
-              close();
-              if (await confirmDialog(t("Remove the pairing with {0}? The monitor cannot connect again without a new QR code.", pair.peerName || t("Monitor")), t("Remove")))
-                await station.unpair(pair.channel);
-            },
-          },
-          svg(icons.trash),
-          t("Remove the pairing"),
-        ),
-      ),
-    );
+  function peerMenu(anchor: HTMLElement, pair: Pair) {
+    const name = pair.peerName || t("Monitor");
+    popupMenu(anchor, [
+      {
+        label: t("Technical information"),
+        icon: icons.info,
+        action: () => techDialog(name, (rates) => station.techInfo(pair.channel, rates)),
+      },
+      { label: t("Safety code"), icon: icons.lock, action: () => dialog(h("div", { class: "stack" }, h("h2", {}, name), safetyCodeBlock(pair))) },
+      {
+        label: t("Remove the pairing"),
+        icon: icons.trash,
+        danger: true,
+        action: async () => {
+          if (await confirmDialog(t("Remove the pairing with {0}? The monitor cannot connect again without a new QR code.", name), t("Remove")))
+            await station.unpair(pair.channel);
+        },
+      },
+    ]);
   }
 
   render();
