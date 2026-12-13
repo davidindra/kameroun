@@ -29,17 +29,23 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
         )
       : null;
 
-  const choice = (icon: string, title: string, text: string, path: string, testid: string) =>
+  const choice = (role: "camera" | "monitor", title: string, text: string, path: string, testid: string) =>
     h(
       "button",
-      { class: "choice", onclick: () => ctx.navigate(path), "data-testid": testid },
-      svg(icon),
+      { class: `choice choice-${role}`, onclick: () => ctx.navigate(path), "data-testid": testid },
+      h("span", { class: "choice-art" }, svg(role === "camera" ? icons.camera : icons.monitor)),
       h("span", { class: "choice-title" }, title),
       h("span", { class: "choice-text" }, text),
+      h("span", { class: "choice-go" }, "→"),
     );
 
-  const feature = (icon: string, title: string, text: string) =>
-    h("div", { class: "feature" }, svg(icon), h("div", {}, h("h3", {}, title), h("p", {}, text)));
+  const step = (n: number, icon: string, text: string) =>
+    h("li", { class: "step" }, h("span", { class: "step-icon" }, svg(icon), h("span", { class: "step-n" }, String(n))), h("span", {}, text));
+
+  const chip = (icon: string, text: string) => h("li", { class: "chip" }, svg(icon), text);
+
+  const hero = h("div", { class: "hero-art", "aria-hidden": "true" });
+  hero.innerHTML = HERO_SVG;
 
   root.append(
     h(
@@ -49,48 +55,101 @@ export async function landingPage(root: HTMLElement, ctx: PageContext) {
       h(
         "section",
         { class: "hero" },
-        h("h2", {}, t("A baby monitor from the phones you already have")),
-        h("p", { class: "lead" }, t("Put one phone next to your baby. On a second phone or a computer, you see and hear your baby, and you can talk to your baby.")),
+        hero,
+        h("h2", {}, t("A baby monitor from two phones")),
+        h("p", { class: "lead" }, t("One phone watches the baby, the other one shows it to you.")),
       ),
       resume,
       h(
         "section",
         { class: "choices" },
-        choice(icons.camera, t("Make this device a Kameroun"), t("This device stays next to the baby and is the camera."), "/camera", "make-camera"),
-        choice(icons.monitor, t("Connect to a Kameroun"), t("This device shows the video and plays the sound."), "/monitor", "connect-monitor"),
+        choice("camera", t("Make this device a Kameroun"), t("It stays next to the baby."), "/camera", "make-camera"),
+        choice("monitor", t("Connect to a Kameroun"), t("You watch and listen on it."), "/monitor", "connect-monitor"),
       ),
       h(
         "section",
-        { class: "steps" },
-        h("h2", {}, t("How it works")),
+        { class: "how" },
+        h("h3", {}, t("How it works")),
         h(
           "ol",
-          {},
-          h("li", {}, t("On the phone next to the baby, select \"Make this device a Kameroun\". The phone shows a QR code.")),
-          h("li", {}, t("Scan the QR code with the second phone. On a computer, select \"Connect to a Kameroun\" and scan its QR code with the camera phone.")),
-          h("li", {}, t("That is all. The devices remember each other and connect automatically the next time.")),
+          { class: "steps" },
+          step(1, icons.camera, t("Start the camera next to the baby")),
+          step(2, icons.scan, t("Scan its QR code with your phone")),
+          step(3, icons.check, t("Done. Next time it connects automatically")),
         ),
       ),
       h(
-        "section",
-        { class: "features" },
-        feature(icons.lock, t("End-to-end encryption"), t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.")),
-        feature(icons.qr, t("No account"), t("No registration, no e-mail and no password. The key of the connection is only in the QR code and on your devices.")),
-        feature(icons.moon, t("Made for the night"), t("A dark screen, push to talk, a sound meter and the torch of the camera phone, which you can switch on from the monitor.")),
+        "ul",
+        { class: "chips" },
+        chip(icons.lock, t("End-to-end encrypted")),
+        chip(icons.qr, t("No account")),
+        chip(icons.moon, t("Made for the night")),
+        chip(icons.headphones, t("Nothing is recorded")),
       ),
       h(
-        "section",
-        { class: "tips" },
-        h("h2", {}, t("Tips")),
+        "details",
+        { class: "more-info" },
+        h("summary", {}, t("Tips and security")),
         h(
           "ul",
           {},
+          h("li", {}, t("The video and the sound go directly between your devices, encrypted. If a direct connection is not possible, the server forwards them, but it cannot see or hear them.")),
+          h("li", {}, t("No registration, no e-mail and no password. The key of the connection is only in the QR code and on your devices.")),
           h("li", {}, t("Connect the camera phone to a charger.")),
           h("li", {}, t("Keep Kameroun open on the camera phone. A browser cannot use the camera when the screen is off, thus Kameroun keeps the screen on and can make it black.")),
           h("li", {}, t("Add Kameroun to the home screen: then it opens like an app.")),
         ),
       ),
-      h("footer", { class: "foot muted small" }, t("Kameroun does not record or keep the video or the sound.")),
     ),
   );
 }
+
+/**
+ * The picture at the top: the camera phone with the baby, an encrypted connection, and the
+ * phone of the parent with the video and the sound. Only shapes, thus no text to translate.
+ */
+const HERO_SVG = `
+<svg viewBox="0 0 360 170" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="hg-screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3550"/><stop offset="1" stop-color="#1a2130"/>
+    </linearGradient>
+  </defs>
+  <!-- the camera phone -->
+  <g transform="translate(30 18)">
+    <rect width="78" height="136" rx="14" fill="#0c1018" stroke="#3a4766" stroke-width="2"/>
+    <rect x="7" y="16" width="64" height="104" rx="6" fill="url(#hg-screen)"/>
+    <circle cx="39" cy="8" r="3.5" fill="#3a4766"/>
+    <g transform="translate(39 64)">
+      <circle r="22" fill="#ffd9b3"/>
+      <path d="M-22 -2a22 22 0 0 1 44 0z" fill="#ffb454"/>
+      <circle cx="0" cy="-24" r="4" fill="#ffb454"/>
+      <path d="M-11 4q4 3 8 0M3 4q4 3 8 0" stroke="#6b4a2b" stroke-width="2" fill="none" stroke-linecap="round"/>
+      <path d="M-4 13q4 2 8 0" stroke="#d98b6b" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </g>
+    <circle cx="61" cy="26" r="4" fill="#f87171" class="hero-rec"/>
+  </g>
+  <!-- the encrypted connection -->
+  <path d="M120 86 C 160 40, 200 40, 240 86" fill="none" stroke="#ffb454" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 10" class="hero-flow"/>
+  <g transform="translate(180 50)">
+    <circle r="17" fill="#10141f" stroke="#ffb454" stroke-width="2"/>
+    <rect x="-7" y="-3" width="14" height="11" rx="2" fill="#ffb454"/>
+    <path d="M-4.5 -3v-3.5a4.5 4.5 0 0 1 9 0v3.5" fill="none" stroke="#ffb454" stroke-width="2"/>
+  </g>
+  <!-- the phone of the parent -->
+  <g transform="translate(252 18)">
+    <rect width="78" height="136" rx="14" fill="#0c1018" stroke="#3a4766" stroke-width="2"/>
+    <rect x="7" y="16" width="64" height="104" rx="6" fill="#000"/>
+    <rect x="7" y="38" width="64" height="40" fill="url(#hg-screen)"/>
+    <g transform="translate(39 58) scale(0.55)">
+      <circle r="22" fill="#ffd9b3"/>
+      <path d="M-22 -2a22 22 0 0 1 44 0z" fill="#ffb454"/>
+      <path d="M-11 4q4 3 8 0M3 4q4 3 8 0" stroke="#6b4a2b" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    </g>
+    <g fill="#4ade80" class="hero-bars">
+      <rect x="22" y="92" width="4" height="10" rx="2"/><rect x="29" y="88" width="4" height="18" rx="2"/>
+      <rect x="36" y="84" width="4" height="26" rx="2"/><rect x="43" y="89" width="4" height="16" rx="2"/>
+      <rect x="50" y="93" width="4" height="8" rx="2"/>
+    </g>
+  </g>
+</svg>`;
