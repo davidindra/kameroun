@@ -97,8 +97,14 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
   );
 
   let lastPairs: string | null = null;
+  let previewSource: MediaStream | null = null;
   function render() {
-    if (preview.srcObject !== station.stream) preview.srcObject = station.stream;
+    // The preview shows only the video. If it also played the microphone, the camera would
+    // hear itself and send an echo to the monitors.
+    if (previewSource !== station.stream) {
+      previewSource = station.stream;
+      preview.srcObject = station.stream ? new MediaStream(station.stream.getVideoTracks()) : null;
+    }
     const viewers = station.viewers();
     const connected = viewers.filter((v) => v.connected).length;
     badge.textContent = connected ? plural(connected, "Live: {0} monitor", "Live: {0} monitors") : t("Waiting for a monitor");

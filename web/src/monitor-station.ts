@@ -17,6 +17,8 @@ export interface CameraView {
   state: CameraState;
   path: PathKind | null;
   talking: boolean;
+  /** The steps of the last connection, to find the cause of a slow connection. */
+  log: string[];
 }
 
 interface Connection {
@@ -87,7 +89,7 @@ export class MonitorStation {
     }
     for (const pair of pairs) {
       if (this.connections.has(pair.channel)) continue;
-      const view: CameraView = { pair, status: "offline", stream: null, state: {}, path: null, talking: false };
+      const view: CameraView = { pair, status: "offline", stream: null, state: {}, path: null, talking: false, log: [] };
       const c: Connection = {
         view, presence: 0, sid: "", pc: null, dc: null, queue: null, helloAt: 0, lostAt: 0, mic: null,
         channel: new SecureChannel(pair, this.deviceId, {
@@ -112,9 +114,17 @@ export class MonitorStation {
     c.sid = randomId(9);
     c.helloAt = Date.now();
     c.lostAt = 0;
+    c.view.log = [];
+    this.trace(c, "hello");
     const s = await getSettings();
     await c.channel.send("hello", { sid: c.sid, name: s.monitorName ?? "" });
     this.updateStatus(c);
+  }
+
+  /** Adds a step to the connection log, with the time since the "hello". */
+  private trace(c: Connection, text: string) {
+    c.view.log.push(`${((Date.now() - c.helloAt) / 1000).toFixed(2)} s  ${text}`);
+    if (c.view.log.length > 60) c.view.log.shift();
   }
 
   private watchdog() {
@@ -143,11 +153,15 @@ export class MonitorStation {
     switch (m.k) {
       case "offer":
         if (m.sid !== c.sid || typeof m.sdp !== "string") return;
+        this.trace(c, "offer");
         if (typeof m.name === "string") await updatePair(c.view.pair.channel, { peerName: cleanName(m.name) });
         await this.answer(c, m.sdp);
         break;
       case "ice":
-        if (m.sid === c.sid && c.queue && m.c && typeof m.c === "object") await c.queue.add(m.c as RTCIceCandidateInit);
+        if (m.sid === c.sid && c.queue && m.c && typeof m.c === "object") {
+          this.trace(c, `remote candidate ${candidateKind((m.c as RTCIceCandidateInit).candidate)}`);
+          await c.queue.add(m.c as RTCIceCandidateInit);
+        }
         break;
       case "bye":
         if (m.sid === c.sid) {
@@ -190,15 +204,20 @@ export class MonitorStation {
       this.onChange();
     };
     pc.onicecandidate = (e) => {
+      if (c.pc !== pc) return;
+      this.trace(c, e.candidate ? `local candidate ${candidateKind(e.candidate.candidate)}` : "local candidates complete");
       if (e.candidate) void c.channel.send("ice", { sid, c: e.candidate.toJSON() });
     };
+    pc.oniceconnectionstatechange = () => c.pc === pc && this.trace(c, `ice ${pc.iceConnectionState}`);
     pc.onconnectionstatechange = () => {
       if (c.pc !== pc) return;
       if (pc.connectionState === "disconnected") c.lostAt = Date.now();
+      this.trace(c, `connection ${pc.connectionState}`);
       if (pc.connectionState === "connected") {
         c.lostAt = 0;
         void pathKind(pc).then((p) => {
           c.view.path = p;
+          this.trace(c, `path ${p}`);
           this.onChange();
         });
       }
@@ -220,6 +239,7 @@ export class MonitorStation {
     await pc.setLocalDescription(await pc.createAnswer());
     await c.queue.flush();
     await c.channel.send("answer", { sid, sdp: pc.localDescription!.sdp });
+    this.trace(c, "answer");
     this.updateStatus(c);
   }
 
@@ -280,4 +300,14 @@ export class MonitorStation {
     if (c) this.closePc(c);
     await deletePair(channel);
   }
+}
+
+/** Describes an ICE candidate for the log, for example "host udp (mdns)" or "relay tcp". */
+function candidateKind(candidate: string | undefined): string {
+  if (!candidate) return "end";
+  const parts = candidate.split(" ");
+  const type = parts[parts.indexOf("typ") + 1] ?? "?";
+  const protocol = parts[2]?.toLowerCase() ?? "?";
+  const mdns = parts[4]?.endsWith(".local") ? " (mdns)" : "";
+  return `${type} ${protocol}${mdns}`;
 }

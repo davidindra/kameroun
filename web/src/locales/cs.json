@@ -3,9 +3,9 @@
     "A baby monitor from the phones you already have": "Chůvička z telefonů, které už máš",
     "A dark screen, push to talk, a sound meter and the torch of the camera phone, which you can switch on from the monitor.": "Tmavá obrazovka, mluvení podržením tlačítka, ukazatel hlasitosti a svítilna telefonu u miminka, kterou zapneš z monitoru.",
     "A parent is talking": "Rodič mluví",
-    "Add Kameroun to the home screen: then it opens like an app.": "Přidej si Kameroun na plochu, pak se otevře jako aplikace.",
     "Add a camera": "Přidat kameru",
     "Add a monitor": "Přidat monitor",
+    "Add Kameroun to the home screen: then it opens like an app.": "Přidej si Kameroun na plochu, pak se otevře jako aplikace.",
     "Android phone": "Telefon s Androidem",
     "Android tablet": "Tablet s Androidem",
     "Baby room": "Dětský pokoj",
@@ -22,6 +22,7 @@
     "Connecting to the monitor…": "Připojuji k monitoru…",
     "Connecting to the server…": "Připojuji k serveru…",
     "Connecting…": "Připojuji…",
+    "Connection log": "Průběh připojení",
     "Continue": "Pokračovat",
     "Continue as the camera": "Pokračovat jako kamera",
     "Continue to the monitor": "Pokračovat na monitor",
@@ -84,6 +85,7 @@
     "Sound": "Zvuk",
     "Start the camera": "Spustit kameru",
     "Switch camera": "Přepnout kameru",
+    "talking": "mluví",
     "Talking…": "Mluvíš…",
     "Tap here to allow the voice of the parent on this phone.": "Klepni sem, aby tento telefon mohl přehrát hlas rodiče.",
     "That is all. The devices remember each other and connect automatically the next time.": "A je to. Zařízení si spojení pamatují a příště se propojí sama.",
@@ -109,11 +111,18 @@
     "Turn on the sound": "Zapnout zvuk",
     "Waiting for a monitor": "Čekám na monitor",
     "Watching, direct connection": "Sleduje, napřímo",
-    "Watching, through the relay": "Sleduje, přes relay server",
-    "talking": "mluví"
+    "Watching, through the relay": "Sleduje, přes relay server"
   },
   "plurals": {
-    "Live: {0} monitors": ["Vysílá: {0} monitor", "Vysílá: {0} monitory", "Vysílá: {0} monitorů"],
-    "The code is valid for {0} more minutes.": ["Kód platí ještě {0} minutu.", "Kód platí ještě {0} minuty.", "Kód platí ještě {0} minut."]
+    "Live: {0} monitors": [
+      "Vysílá: {0} monitor",
+      "Vysílá: {0} monitory",
+      "Vysílá: {0} monitorů"
+    ],
+    "The code is valid for {0} more minutes.": [
+      "Kód platí ještě {0} minutu.",
+      "Kód platí ještě {0} minuty.",
+      "Kód platí ještě {0} minut."
+    ]
   }
 }

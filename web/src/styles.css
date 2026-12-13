@@ -177,3 +177,5 @@ input[type="text"] {
 .pair-page { max-width: 480px; padding-top: 2rem; }
 .spinner { width: 40px; height: 40px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.log summary { cursor: pointer; color: var(--muted); }
+.log pre { font-size: 0.75rem; max-height: 40vh; overflow: auto; background: var(--bg); padding: 0.6rem; border-radius: 8px; white-space: pre-wrap; }

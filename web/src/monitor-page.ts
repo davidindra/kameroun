@@ -256,6 +256,12 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
         h("h2", {}, view.pair.peerName || t("Camera")),
         safetyCodeBlock(view.pair),
         h(
+          "details",
+          { class: "log" },
+          h("summary", {}, t("Connection log")),
+          h("pre", { "data-testid": "connection-log" }, view.log.join("\n") || "-"),
+        ),
+        h(
           "button",
           {
             class: "btn danger",

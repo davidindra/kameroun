@@ -55,6 +55,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = String(v);
     else if (k === "html") el.innerHTML = String(v);
+    // The "muted" attribute does not mute an element that a script makes: set the property.
+    else if (k === "muted") (el as unknown as HTMLMediaElement).muted = (el as unknown as HTMLMediaElement).defaultMuted = true;
     else if (v === true) el.setAttribute(k, "");
     else el.setAttribute(k, String(v));
   }

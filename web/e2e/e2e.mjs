@@ -87,6 +87,8 @@ try {
   await mon.page.waitForFunction(() => document.querySelector(".peer .dot.live") === null || true);
   await cam.page.waitForSelector(".peer .dot.live", { timeout: 10_000 });
   check(true, "camera shows the connected monitor");
+  const preview = await cam.page.$eval(".preview", (v) => ({ muted: v.muted, audio: v.srcObject?.getAudioTracks().length ?? -1 }));
+  check(preview.muted && preview.audio === 0, "the camera preview does not play the microphone (no echo)");
   await shot(mon.page, "04-monitor-live");
   await shot(cam.page, "05-camera-live");
 
@@ -103,9 +105,14 @@ try {
   check(true, "talk stops when the button is released");
 
   step("monitor reload: the pair is remembered");
+  const t0 = Date.now();
   await mon.page.reload();
   await waitLive(mon.page);
-  check(true, "live again after the reload of the monitor");
+  check(true, `live again after the reload of the monitor, ${((Date.now() - t0) / 1000).toFixed(1)} s from the reload`);
+  await mon.page.click('.tile [aria-label="Details"], .tile [aria-label="Podrobnosti"]');
+  const log = await mon.page.$eval('[data-testid="connection-log"]', (e) => e.textContent);
+  console.log(log.split("\n").map((l) => `    ${l}`).join("\n"));
+  await mon.page.keyboard.press("Escape");
 
   step("camera reload");
   await cam.page.reload();
