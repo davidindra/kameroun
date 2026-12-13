@@ -28,6 +28,7 @@ export const icons = {
   home: icon('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
   pencil: icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
   chevron: icon('<path d="M6 9l6 6 6-6"/>'),
+  bell: icon('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21a2 2 0 0 0 4 0"/>'),
   plug: icon('<path d="M9 2v5"/><path d="M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>'),
   arrow: icon('<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>'),
   headphones: icon('<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/>'),

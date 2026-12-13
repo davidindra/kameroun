@@ -387,3 +387,39 @@ input[type="text"] {
   .tile-status[data-kind="connecting"] .ripple, .tile-status[data-kind="offline"] .ripple { opacity: 0.3; }
 }
 .tile-status p { font-size: 1.05rem; font-weight: 600; }
+
+/* ---- camera power saving ---- */
+.standby {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100vw - 2rem));
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem; text-align: center; color: #cfd6e4;
+}
+.standby p { margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--muted); }
+.standby strong { font-size: 1.1rem; color: var(--text); }
+.standby-icon {
+  width: 84px; height: 84px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-bottom: 0.5rem;
+  background: var(--panel-2); color: #a78bfa; box-shadow: 0 0 40px rgba(167, 139, 250, 0.25); animation: breathe 4s ease-in-out infinite;
+}
+.standby-icon .icon { width: 38px; height: 38px; }
+
+/* ---- sound alert on the monitor ---- */
+.meter { position: relative; overflow: visible; }
+.meter .meter-bar { border-radius: 2px; }
+.meter.has-thr::after {
+  content: ""; position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: #fff; opacity: 0.7;
+  left: calc(var(--thr) * 100%);
+}
+.meter-bar[data-loud="1"] { background: var(--bad); }
+.stage.alerting::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; border: 6px solid var(--bad);
+  box-shadow: inset 0 0 80px rgba(248, 113, 113, 0.55); animation: alert-pulse 1.2s ease-in-out infinite;
+}
+@keyframes alert-pulse { 50% { opacity: 0.35; } }
+.sound-alert {
+  position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); top: max(5.5rem, calc(env(safe-area-inset-top) + 5rem));
+  display: flex; align-items: center; gap: 0.6rem; max-width: calc(100vw - 2rem); padding: 0.6rem 0.9rem 0.6rem 0.6rem;
+  border: none; border-radius: 999px; background: var(--bad); color: #2b0606; font-weight: 800; font-size: 1rem;
+  box-shadow: 0 8px 30px rgba(248, 113, 113, 0.5);
+}
+.sound-alert-icon { width: 34px; height: 34px; border-radius: 50%; background: rgba(0, 0, 0, 0.18); display: flex; align-items: center; justify-content: center; animation: breathe 0.8s ease-in-out infinite; }
+.sound-alert-close { opacity: 0.6; margin-left: 0.25rem; }
+@media (prefers-reduced-motion: reduce) { .stage.alerting::after, .sound-alert-icon { animation: none; } }

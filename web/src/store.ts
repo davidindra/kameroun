@@ -3,6 +3,7 @@
  * objects that are not extractable, thus the pair keys never exist as bytes in the page.
  */
 import type { QualityPreset } from "./quality";
+import type { AlertLevel } from "./sound-alert";
 import { randomId } from "./util";
 
 export type Role = "camera" | "monitor";
@@ -33,6 +34,8 @@ export interface Settings {
   videoInput?: string;
   /** Monitor: keep the screen on. */
   keepScreenOn?: boolean;
+  /** Monitor: the sensitivity of the sound alert. */
+  alertLevel?: AlertLevel;
   /** Monitor: the channel of the camera that the monitor shows. */
   activeCamera?: string;
 }

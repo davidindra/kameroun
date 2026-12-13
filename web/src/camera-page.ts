@@ -24,6 +24,14 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
   const error = h("div", { class: "error", hidden: true });
   const audioBanner = h("button", { class: "banner", hidden: true }, t("Tap here to allow the voice of the parent on this phone."));
   const pairCard = h("div", { class: "pair-card", hidden: true });
+  const standby = h(
+    "div",
+    { class: "standby", hidden: true, "data-testid": "standby" },
+    h("span", { class: "standby-icon" }, svg(icons.moon)),
+    h("strong", {}, t("Power saving")),
+    h("p", {}, t("No monitor watches, thus the camera is off. It starts again when a monitor connects.")),
+    h("button", { class: "btn small", onclick: () => void station.showPreview().catch(showError) }, svg(icons.camera), t("Show the preview")),
+  );
   const night = h("div", { class: "night", hidden: true }, h("p", {}, t("Kameroun is on. Tap the screen to show it.")));
 
   const station = new CameraStation(() => render());
@@ -43,6 +51,7 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
     h("div", { class: "hud hud-top" }, h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, badge, serverDot(ctx)))),
     h("div", { class: "hud-alerts" }, error, audioBanner),
     talkBadge,
+    standby,
     pairCard,
     bar,
     night,
@@ -170,7 +179,12 @@ export async function cameraPage(root: HTMLElement, ctx: PageContext) {
     }
     const viewers = station.viewers();
     const connected = viewers.filter((v) => v.connected);
-    badge.textContent = connected.length ? plural(connected.length, "Live: {0} monitor", "Live: {0} monitors") : t("Waiting for a monitor");
+    badge.textContent = connected.length
+      ? plural(connected.length, "Live: {0} monitor", "Live: {0} monitors")
+      : station.standby
+        ? t("Power saving")
+        : t("Waiting for a monitor");
+    standby.hidden = !station.standby;
     badge.classList.toggle("on", connected.length > 0);
     badge.dataset.paths = connected.map((v) => v.path).join(",");
     talkBadge.hidden = !station.state.talking;

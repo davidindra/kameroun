@@ -6,6 +6,7 @@ import { t } from "./i18n";
 import { barsIcon, batteryIcon, icons } from "./icons";
 import { MonitorStation, type CameraView } from "./monitor-station";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, type QualityPreset } from "./quality";
+import { ALERT_LEVELS, DEFAULT_ALERT, meterPosition, rmsDb, SAMPLE_MS, SoundDetector, THRESHOLD_DB, type AlertLevel } from "./sound-alert";
 import { getSettings, updateSettings, type Pair } from "./store";
 import { techDialog } from "./tech";
 import {
@@ -67,9 +68,22 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const name = h("div", { class: "hud-name" });
   const path = h("span", { class: "path" });
   const meter = h("div", { class: "meter-bar" });
+  const meterBox = h("div", { class: "meter" }, meter);
   const battery = h("span", { class: "battery", "data-testid": "battery", hidden: true });
   const notice = h("div", { class: "hud-notice", hidden: true });
   const lowBattery = h("div", { class: "low-battery", hidden: true }, svg(batteryIcon(0.1, false)), t("The camera battery is almost empty. Connect a charger."));
+  const alertText = h("span", {});
+  const alertBox = h(
+    "button",
+    { class: "sound-alert", hidden: true, "data-testid": "sound-alert" },
+    h("span", { class: "sound-alert-icon" }, svg(icons.speaker)),
+    alertText,
+    h("span", { class: "sound-alert-close" }, "✕"),
+  );
+  let alertChannel = "";
+  let alertTimer: ReturnType<typeof setTimeout> | null = null;
+  let alertLevel: AlertLevel = settings.alertLevel ?? DEFAULT_ALERT;
+  let talkEnded = 0;
   const talkPill = h("div", { class: "talk-pill", hidden: true }, svg(icons.mic), t("Talking…"));
   const unmute = h("button", { class: "unmute", "data-testid": "unmute" }, svg(icons.speaker), t("Turn on the sound"));
 
@@ -99,10 +113,10 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
   const hudTop = h(
     "div",
     { class: "hud hud-top" },
-    h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, name, battery, serverDot(ctx)), h("div", { class: "hud-sub" }, svg(icons.lock), path), h("div", { class: "meter" }, meter)),
+    h("div", { class: "hud-chip" }, h("div", { class: "hud-title" }, name, battery, serverDot(ctx)), h("div", { class: "hud-sub" }, svg(icons.lock), path), meterBox),
   );
   const bar = h("div", { class: "hud hud-bar" }, soundBtn, talkBtn, rotateBtn, qualityBtn, fullBtn, screenBtn, moreBtn);
-  const stage = h("main", { class: "stage tile" }, media, status, notice, lowBattery, talkPill, unmute, hudTop, bar, empty);
+  const stage = h("main", { class: "stage tile" }, media, status, notice, lowBattery, alertBox, talkPill, unmute, hudTop, bar, empty);
   root.append(stage);
   const showControls = autoHide(ctx, stage, () => menuOpen() || talking() || stage.dataset.status !== "live" || !unmute.hidden);
 
@@ -143,15 +157,46 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     render();
   }
 
+  /**
+   * The sound of all cameras goes through the audio context into one <audio> element. A page
+   * that plays an audio element is a media player for the browser: the sound continues when
+   * the screen is off or another app is open, the lock screen shows controls, and the browser
+   * does not slow down the timers of the page (the reconnection and the sound alert need them).
+   */
+  const mix = audioCtx.createMediaStreamDestination();
+  const output = h("audio", { class: "sound-out" }) as HTMLAudioElement;
+  output.srcObject = mix.stream;
+  stage.append(output);
+  ctx.cleanup(() => {
+    output.pause();
+    output.srcObject = null;
+  });
+  const mediaSession = "mediaSession" in navigator ? navigator.mediaSession : null;
+
   /** Turns the sound on or off for all cameras. The first tap also allows the audio context. */
   const setMuted = (m: boolean) => {
     muted = m;
-    if (!m) void audioCtx.resume().catch(() => {});
-    for (const f of feeds.values()) {
-      f.video.muted = muted;
-      if (!muted) void f.video.play().catch(() => {});
+    if (!m) {
+      void audioCtx.resume().catch(() => {});
+      output.play().then(render, () => {
+        muted = true;
+        render();
+      });
     }
     render();
+  };
+  if (mediaSession) {
+    mediaSession.setActionHandler("play", () => setMuted(false));
+    mediaSession.setActionHandler("pause", () => setMuted(true));
+    ctx.cleanup(() => {
+      mediaSession.setActionHandler("play", null);
+      mediaSession.setActionHandler("pause", null);
+      mediaSession.metadata = null;
+    });
+  }
+  alertBox.onclick = () => {
+    dismissAlert();
+    if (alertChannel && alertChannel !== current()?.pair.channel) void select(alertChannel);
   };
   soundBtn.onclick = () => setMuted(!muted);
   unmute.onclick = () => setMuted(false);
@@ -165,6 +210,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     e.preventDefault();
     const v = current();
     if (!v || (on && v.status !== "live")) return;
+    if (!on) talkEnded = Date.now();
     void station.talk(v.pair.channel, on).catch((err) => {
       if ((err as Error).name === "NotAllowedError") alert(t("Kameroun cannot use the microphone. Allow it in the browser settings."));
     });
@@ -208,6 +254,30 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     ]);
   };
 
+  function alertName(level: AlertLevel): string {
+    return level === "sensitive" ? t("Sensitive") : level === "normal" ? t("Normal") : level === "loud" ? t("Only loud sounds") : t("Off");
+  }
+
+  function alertMenu() {
+    popupMenu(moreBtn, [
+      { heading: t("Sound alert") },
+      ...ALERT_LEVELS.map((level) => ({
+        label: alertName(level),
+        checked: level === alertLevel,
+        testid: `alert-${level}`,
+        action: async () => {
+          alertLevel = level;
+          updateThresholdMark();
+          await updateSettings({ alertLevel: level });
+          // The notification permission: only after a tap of the user, else browsers refuse it.
+          if (level !== "off" && "Notification" in window && Notification.permission === "default")
+            await Notification.requestPermission().catch(() => {});
+          render();
+        },
+      })),
+    ]);
+  }
+
   moreBtn.onclick = () => {
     const views = station.cameras();
     const v = current();
@@ -222,6 +292,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
       });
     }
     entries.push({ label: t("Add a camera"), icon: icons.plus, testid: "add-camera", action: addDialog });
+    entries.push({ label: t("Sound alert"), hint: alertName(alertLevel), icon: icons.bell, testid: "alert", action: () => alertMenu() });
     if (v) {
       const camName = v.pair.peerName || t("Camera");
       entries.push("-", { heading: camName });
@@ -261,7 +332,7 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     analyser.fftSize = 512;
     const gain = audioCtx.createGain();
     gain.gain.value = 0;
-    gain.connect(audioCtx.destination);
+    gain.connect(mix);
     f = { video: h("video", { autoplay: true, playsinline: true, muted: true }), stream: null, tracks: 0, analyser, gain, source: null, relayAudio: null, relayCanvas: null };
     feeds.set(view.pair.channel, f);
     return f;
@@ -272,24 +343,18 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     if (view.stream !== f.stream || tracks !== f.tracks) {
       f.stream = view.stream;
       f.tracks = tracks;
+      // The video element is always muted: the sound goes through the audio context (see
+      // "mix"). The element is still necessary: else Chrome gives no WebRTC sound to it.
       f.video.srcObject = view.stream;
-      f.video.muted = muted;
-      if (view.stream) {
-        f.video.play().catch(() => {
-          // The browser blocks the sound before a tap. Play the video without sound.
-          f.video.muted = true;
-          muted = true;
-          void f.video.play().catch(() => {});
-          render();
-        });
-      }
-      // The WebRTC sound goes to the meter. The video element plays it.
+      f.video.muted = true;
+      if (view.stream) void f.video.play().catch(() => {});
       f.source?.disconnect();
       f.source = null;
       const track = view.stream?.getAudioTracks()[0];
       if (track) {
         f.source = audioCtx.createMediaStreamSource(new MediaStream([track]));
         f.source.connect(f.analyser);
+        f.source.connect(f.gain);
       }
     }
     if (view.relayCanvas !== f.relayCanvas) {
@@ -304,7 +369,6 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     }
     // No sound from the camera while the parent talks: else the parent hears an echo.
     f.gain.gain.value = muted || view.talking ? 0 : 1;
-    f.video.muted = muted || view.talking;
   }
 
   function render() {
@@ -361,7 +425,20 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
 
     soundBtn.replaceChildren(svg(muted ? icons.muted : icons.speaker));
     soundBtn.classList.toggle("off", muted);
-    unmute.hidden = (!muted && audioCtx.state === "running") || view.status !== "live";
+    unmute.hidden = (!muted && audioCtx.state === "running" && !output.paused) || view.status !== "live";
+    if (mediaSession) {
+      const title = view.pair.peerName || t("Camera");
+      if (mediaSession.metadata?.title !== title)
+        mediaSession.metadata = new MediaMetadata({
+          title,
+          artist: "Kameroun",
+          artwork: [
+            { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+            { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+          ],
+        });
+      mediaSession.playbackState = muted ? "paused" : "playing";
+    }
     talkBtn.disabled = view.status !== "live";
     talkBtn.classList.toggle("active", view.talking);
     talkPill.hidden = !view.talking;
@@ -371,26 +448,99 @@ export async function monitorPage(root: HTMLElement, ctx: PageContext) {
     notice.textContent = t("The camera phone must be tapped once before it can play your voice.");
   }
 
-  // The sound meter of the camera that the monitor shows. It works also when the sound is off.
+  // ---- sound level and sound alert ----
+  // A timer, not requestAnimationFrame: the alert must also work when the page is hidden.
+  const detectors = new Map<string, SoundDetector>();
+  /**
+   * The automatic gain control of the camera starts with a high gain: the first seconds of a
+   * connection are too loud. Ignore them, else each connection can cause an alert.
+   */
+  const liveSince = new Map<string, number>();
+  const WARM_UP_MS = 5000;
   const data = new Uint8Array(512);
-  let frame = 0;
-  const loop = () => {
-    const view = current();
-    const f = view && feeds.get(view.pair.channel);
-    if (f) {
+  const levelTimer = setInterval(() => {
+    const shown = current();
+    for (const view of station.cameras()) {
+      const f = feeds.get(view.pair.channel);
+      if (!f || view.status !== "live") {
+        liveSince.delete(view.pair.channel);
+        continue;
+      }
+      if (!liveSince.has(view.pair.channel)) liveSince.set(view.pair.channel, Date.now());
+      const warmUp = Date.now() - liveSince.get(view.pair.channel)! < WARM_UP_MS;
       f.analyser.getByteTimeDomainData(data);
-      let peak = 0;
-      for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
-      const level = Math.min(1, Math.sqrt(peak / 128) * 1.2);
-      meter.style.width = `${Math.round(level * 100)}%`;
-      // The equalizer of "Sound only" moves with the real sound level.
-      status.style.setProperty("--level", level.toFixed(2));
-      meter.dataset.loud = level > 0.6 ? "1" : "";
+      const db = rmsDb(data);
+      if (view === shown) {
+        const pos = meterPosition(db);
+        meter.style.width = `${Math.round(pos * 100)}%`;
+        meter.dataset.loud = alertLevel !== "off" && db >= THRESHOLD_DB[alertLevel] ? "1" : "";
+        // The equalizer of "Sound only" moves with the real sound level.
+        status.style.setProperty("--level", pos.toFixed(2));
+      }
+      let d = detectors.get(view.pair.channel);
+      if (!d) detectors.set(view.pair.channel, (d = new SoundDetector()));
+      // An audio-only view still alerts. The voice of the parent does not.
+      if (d.push(db, alertLevel, warmUp || view.talking || Date.now() - talkEnded < 2000)) void soundAlert(view);
     }
-    frame = requestAnimationFrame(loop);
-  };
-  frame = requestAnimationFrame(loop);
-  ctx.cleanup(() => cancelAnimationFrame(frame));
+  }, SAMPLE_MS);
+  ctx.cleanup(() => clearInterval(levelTimer));
+
+  function updateThresholdMark() {
+    meterBox.style.setProperty("--thr", alertLevel === "off" ? "-1" : meterPosition(THRESHOLD_DB[alertLevel]).toFixed(3));
+    meterBox.classList.toggle("has-thr", alertLevel !== "off");
+  }
+  updateThresholdMark();
+
+  async function soundAlert(view: CameraView) {
+    const camName = view.pair.peerName || t("Camera");
+    alertChannel = view.pair.channel;
+    alertText.textContent = t("Loud sound: {0}", camName);
+    alertBox.hidden = false;
+    stage.classList.add("alerting");
+    showControls();
+    if (alertTimer) clearTimeout(alertTimer);
+    alertTimer = setTimeout(dismissAlert, 60_000);
+    navigator.vibrate?.([300, 150, 300, 150, 300]);
+    chime();
+    if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(t("Loud sound: {0}", camName), {
+          body: t("Kameroun heard a loud sound for some time."),
+          icon: "/icon-192.png",
+          tag: "kameroun-sound",
+          renotify: true,
+          requireInteraction: true,
+        } as NotificationOptions);
+      } catch (e) {
+        console.warn("kameroun: notification", e);
+      }
+    }
+  }
+
+  function dismissAlert() {
+    alertBox.hidden = true;
+    stage.classList.remove("alerting");
+    if (alertTimer) clearTimeout(alertTimer);
+    alertTimer = null;
+  }
+
+  /** A short soft sound. It plays also when the sound of the cameras is off. */
+  function chime() {
+    if (audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    for (const [i, freq] of [880, 660].entries()) {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0, now + i * 0.25);
+      g.gain.linearRampToValueAtTime(0.25, now + i * 0.25 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.25 + 0.6);
+      osc.connect(g).connect(mix);
+      osc.start(now + i * 0.25);
+      osc.stop(now + i * 0.25 + 0.65);
+    }
+  }
 
   render();
   await station.start();

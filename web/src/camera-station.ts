@@ -46,8 +46,22 @@ interface BatteryManagerLike extends EventTarget {
 
 type TorchCapabilities = MediaTrackCapabilities & { torch?: boolean };
 
+/** Stop the capture when no monitor watched for this time: the camera and the encoder use much battery. */
+// The debug parameter "?standby=<seconds>" sets a shorter time for the end-to-end test.
+const STANDBY_AFTER_MS = (Number(new URLSearchParams(location.search).get("standby")) || 30) * 1000;
+/** "Show the preview" keeps the capture on for this time. */
+const PREVIEW_MS = 60_000;
+
 export class CameraStation {
   stream: MediaStream | null = null;
+  /** The capture is off because no monitor watches. A "hello" starts it again. */
+  standby = false;
+  private idleSince = 0;
+  private previewUntil = 0;
+  private paused = false;
+  private wantTorch = false;
+  private capturing: Promise<void> | null = null;
+  private standbyTimer: ReturnType<typeof setInterval> | null = null;
   state: CameraState = {};
   private channels = new Map<string, SecureChannel>();
   private presence = new Map<string, number>();
@@ -78,6 +92,7 @@ export class CameraStation {
     await this.capture();
     await this.syncPairs();
     this.stopPairsWatch = onPairsChanged(() => void this.syncPairs());
+    this.standbyTimer = setInterval(() => this.checkStandby(), 2000);
     await this.watchBattery();
   }
 
@@ -114,6 +129,7 @@ export class CameraStation {
   stop() {
     this.stopped = true;
     this.stopBatteryWatch?.();
+    if (this.standbyTimer) clearInterval(this.standbyTimer);
     for (const [channel, s] of this.sessions) {
       void this.channels.get(channel)?.send("bye", { sid: s.sid });
       this.closeSession(channel);
@@ -182,12 +198,59 @@ export class CameraStation {
 
   /** Stops the camera for a moment, for example to scan a QR code with it. */
   async pauseCapture() {
+    this.paused = true;
     this.releaseCapture();
     this.onChange();
   }
 
   async resumeCapture() {
-    if (!this.stream && !this.stopped) await this.capture();
+    this.paused = false;
+    this.idleSince = 0;
+    await this.ensureCapture();
+  }
+
+  /** Starts the capture if it is off (standby). Many callers can wait for the same start. */
+  private async ensureCapture() {
+    if (this.stream || this.stopped || this.paused) return;
+    this.capturing ??= (async () => {
+      try {
+        await this.capture();
+        this.standby = false;
+        if (this.wantTorch) await this.setTorch(true);
+        this.onChange();
+      } finally {
+        this.capturing = null;
+      }
+    })();
+    await this.capturing;
+  }
+
+  /** Shows the preview for a time, also when no monitor watches. */
+  async showPreview() {
+    this.previewUntil = Date.now() + PREVIEW_MS;
+    await this.ensureCapture();
+  }
+
+  private checkStandby() {
+    if (this.stopped || this.paused || !this.stream || this.capturing) return;
+    const watched = [...this.sessions].some(
+      ([channel, s]) =>
+        // A relay without the monitor at the signaling server sends to nobody.
+        (this.relay.has(channel) && (this.presence.get(channel) ?? 0) > 0) || (s.pc !== null && s.pc.connectionState !== "closed" && s.pc.connectionState !== "failed"),
+    );
+    // Without pairs, the user still prepares the camera and needs the preview.
+    if (watched || this.pairs.length === 0 || Date.now() < this.previewUntil) {
+      this.idleSince = 0;
+      return;
+    }
+    this.idleSince ||= Date.now();
+    if (Date.now() - this.idleSince < STANDBY_AFTER_MS) return;
+    this.idleSince = 0;
+    this.wantTorch = !!this.state.torch;
+    this.state.torch = false;
+    this.releaseCapture();
+    this.standby = true;
+    this.onChange();
   }
 
   async switchCamera() {
@@ -217,6 +280,7 @@ export class CameraStation {
     try {
       await track.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] });
       this.state.torch = on;
+      this.wantTorch = on;
     } catch (e) {
       console.warn("kameroun: torch failed", e);
     }
@@ -373,6 +437,7 @@ export class CameraStation {
   private async startSession(channel: string, sid: string, quality: QualityPreset) {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
+    await this.ensureCapture().catch((e) => console.warn("kameroun: capture failed", e));
     this.closeSession(channel);
     const pc = new RTCPeerConnection(rtcConfig);
     const stream = this.stream ?? new MediaStream();
@@ -424,6 +489,7 @@ export class CameraStation {
     const ch = this.channels.get(channel);
     if (!ch || !sid || this.stopped) return;
     const quality = isPreset(request.quality) ? request.quality : DEFAULT_QUALITY;
+    await this.ensureCapture().catch((e) => console.warn("kameroun: capture failed", e));
     let s = this.sessions.get(channel);
     if (s?.sid !== sid) {
       this.closeSession(channel);

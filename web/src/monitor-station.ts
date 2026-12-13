@@ -77,7 +77,8 @@ export class MonitorStation {
   stop() {
     this.stopped = true;
     for (const c of this.connections.values()) {
-      if (c.pc) void c.channel.send("bye", { sid: c.sid });
+      // Also for the relay: the camera then stops the relay and can go to power saving.
+      if (c.sid) void c.channel.send("bye", { sid: c.sid });
       this.closePc(c);
       c.channel.stop();
     }

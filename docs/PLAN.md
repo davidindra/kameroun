@@ -52,6 +52,17 @@ phones are in progress. Phase 2 (Android) has not started.
       signaling, WebRTC states, candidates, round-trip time, codecs, resolution, frame rate,
       bit rates, lost packets, media relay counters, capture settings; it updates each second,
       with the connection log), safety code, remove the pairing.
+- [x] Camera power saving: no monitor for 30 s stops the capture; a "hello" or a relay
+      request starts it again (approximately 0.7 s in the test). "Show the preview" starts it
+      for 60 s.
+- [x] Monitor in the background: all sound goes through the audio context into one <audio>
+      element (a media player for the browser: the sound continues with the screen off, no
+      slow timers), Media Session (name of the camera, play and pause on the lock screen).
+- [x] Sound alert on the monitor: RMS level of each camera each 100 ms, an alert when 1 s of
+      2 s is above the threshold (sensitive -42, normal -32, loud -22 dBFS), 30 s cooldown,
+      not during push to talk and in the first 5 s of a connection (automatic gain control).
+      Red frame, a message, a sound, vibration, and a notification through a service worker
+      when the page is hidden. The threshold shows on the level meter.
 - [x] Monitor: a large animation for each state (connecting, offline, sound only with an
       equalizer that follows the sound level).
 - [x] Battery of the camera on the monitor (Battery Status API: only Chromium browsers, thus
@@ -95,12 +106,10 @@ phones are in progress. Phase 2 (Android) has not started.
 
 ## Later (after the MVP)
 
-- [ ] Cry alert: a sound level threshold on the camera, a notification on the monitor (also
-      with the screen off), optional vibration. (David: later.)
 - [ ] Service worker: offline start of the web client and faster load.
 - [ ] Optional STUN for direct internet connections (needs UDP, thus only as an option).
-- [ ] Stop the camera capture when no monitor is connected (save battery), start it at a hello.
-- [ ] Media Session API on the monitor (controls on the lock screen), background sound tests.
+- [ ] Test the sound of the monitor in the background on real phones (screen off, other app).
+- [ ] Tune the thresholds of the sound alert with a real baby monitor phone.
 - [ ] Rename a camera from the monitor; a local name for each pair.
 - [ ] Optional confirmation on the host before a new pair is saved (protection against a
       person who photographed the QR code).

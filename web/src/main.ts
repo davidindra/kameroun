@@ -12,6 +12,9 @@ import { h } from "./util";
 type Page = (root: HTMLElement, ctx: PageContext) => Promise<void>;
 const pages: Record<string, Page> = { "/": landingPage, "/camera": cameraPage, "/monitor": monitorPage, "/pair": pairPage };
 
+// The service worker shows the sound alerts as notifications (see public/sw.js).
+if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("kameroun: service worker", e));
+
 const root = document.getElementById("app")!;
 let cleanups: (() => void)[] = [];
 

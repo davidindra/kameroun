@@ -161,6 +161,28 @@ The media relay replaces a TURN server. It needs only the HTTPS port of the site
   the monitor asks for a key frame (control frame `key`).
 - **Echo**: the monitor plays no sound from the camera while the parent talks.
 
+## Camera power saving
+
+The camera stops the capture (camera, microphone, encoders) when no monitor had a working
+session for 30 s and the camera has pairs. A session counts when WebRTC is not closed or
+failed, or when the relay runs and the monitor is at the signaling server. A `hello` or a
+`relay` message starts the capture again before the camera answers. The page keeps the
+screen on, because a browser does not give the camera to a hidden page.
+
+## Monitor sound and sound alert
+
+- The video elements are always muted. The sound of each camera (WebRTC or relay) goes
+  through the audio context: a gain (0 when the sound is off or the parent talks) and then
+  a `MediaStreamAudioDestinationNode`, which one hidden `<audio>` element plays. For the
+  browser the page is then a media player: the sound continues when the screen is off, and
+  the timers of the page are not slowed down. The Media Session API shows the name of the
+  camera on the lock screen; play and pause turn the sound on and off.
+- The sound alert (`sound-alert.ts`) runs on the monitor, thus it works the same with WebRTC
+  and with the relay. Each 100 ms it calculates the RMS level of each camera that is live. If
+  10 of the last 20 samples are above the threshold, it alerts: a red frame, a message, a
+  short sound, vibration, and a system notification if the page is hidden. The service worker
+  (`public/sw.js`) is necessary for notifications on Android; it does not cache files.
+
 ## Security
 
 - **Media with WebRTC**: DTLS-SRTP. The DTLS fingerprints are in the SDP, and the SDP is in

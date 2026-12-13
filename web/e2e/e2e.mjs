@@ -4,6 +4,9 @@
 // It tests: pairing with the QR link, the video on the monitor, push to talk, the
 // reconnection after a reload, and the media relay through the server.
 import puppeteer from "puppeteer-core";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromePath } from "./chrome.mjs";
 
 const base = process.argv[2] ?? "https://localhost:32055";
@@ -28,8 +31,38 @@ const check = (ok, text) => {
 // E2E_NO_DIRECT=1 blocks WebRTC on the monitor: the monitor must use the media relay.
 const noDirect = process.env.E2E_NO_DIRECT === "1";
 
+/**
+ * The microphone of the camera: a constant tone at approximately -39 dBFS. It is between the
+ * thresholds "sensitive" and "normal" of the sound alert, thus only "sensitive" alerts. The fake
+ * device of Chrome only beeps for a short time, and the alert ignores short sounds.
+ */
+function toneFile() {
+  const rate = 48000;
+  const seconds = 2;
+  const n = rate * seconds;
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + n * 2, 4);
+  buf.write("WAVEfmt ", 8);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(n * 2, 40);
+  const amplitude = Math.pow(10, -39 / 20) * Math.SQRT2 * 32767;
+  for (let i = 0; i < n; i++) buf.writeInt16LE(Math.round(amplitude * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+  const path = join(tmpdir(), "kameroun-e2e-tone.wav");
+  writeFileSync(path, buf);
+  return path;
+}
+
 async function device(name) {
-  const browser = await puppeteer.launch({ executablePath: chromePath(), args, acceptInsecureCerts: true });
+  const extra = name === "camera" ? [`--use-file-for-fake-audio-capture=${toneFile()}`] : [];
+  const browser = await puppeteer.launch({ executablePath: chromePath(), args: [...args, ...extra], acceptInsecureCerts: true });
   const page = await browser.newPage();
   if (noDirect && name === "monitor") {
     // "relay only" without a TURN server: WebRTC gets no candidates and cannot connect.
@@ -216,6 +249,11 @@ try {
     .then(() => check(true, "the relay sound arrives (sound meter)"))
     .catch(() => check(false, "the relay sound arrives (sound meter)"));
   await shot(mon.page, "07-monitor-server");
+  const out = await mon.page.evaluate(() => ({
+    playing: !document.querySelector(".sound-out")?.paused,
+    title: navigator.mediaSession?.metadata?.title ?? "",
+  }));
+  check(out.playing && out.title.length > 0, `the sound plays through one audio element, media session "${out.title}"`);
   const talk2 = await mon.page.$('[data-testid="talk"]');
   const box2 = await talk2.boundingBox();
   await mon.page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
@@ -245,12 +283,34 @@ try {
   check(s1 !== (await pixels()), `saver: the video plays again (${s1.split(":")[1]})`);
   await setQuality("normal");
 
+  step("sound alert");
+  const level = await mon.page.$eval(".meter-bar", (e) => e.style.width);
+  console.log(`    sound level on the meter: ${level} (-60 dB = 0 %, 0 dB = 100 %)`);
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="alert"]');
+  await mon.page.click('[data-testid="alert"]');
+  await mon.page.waitForSelector('[data-testid="alert-sensitive"]');
+  await mon.page.click('[data-testid="alert-sensitive"]');
+  await mon.page
+    .waitForSelector('[data-testid="sound-alert"]:not([hidden])', { timeout: 20_000 })
+    .then(async () => {
+      check(true, "the sound of the camera causes an alert");
+      await shot(mon.page, "10b-monitor-sound-alert");
+      await mon.page.click('[data-testid="sound-alert"]');
+    })
+    .catch(() => check(false, "the sound of the camera causes an alert"));
+  await mon.page.click('[data-testid="more"]');
+  await mon.page.waitForSelector('[data-testid="alert"]');
+  await mon.page.click('[data-testid="alert"]');
+  await mon.page.waitForSelector('[data-testid="alert-off"]');
+  await mon.page.click('[data-testid="alert-off"]');
+
   step("state animations: camera offline, then connecting");
   await cam.page.goto(base);
   await mon.page.waitForSelector('.tile-status[data-kind="offline"]', { timeout: 15_000 });
   check(true, "the monitor shows the offline animation");
   await shot(mon.page, "11-monitor-offline");
-  await cam.page.goto(`${base}/camera`);
+  await cam.page.goto(`${base}/camera?standby=3`);
   await mon.page
     .waitForSelector('.tile-status[data-kind="connecting"]', { timeout: 15_000 })
     .then(async () => {
@@ -259,6 +319,18 @@ try {
     })
     .catch(() => console.log("  (the connecting state was too short for a screenshot)"));
   await waitLive(mon.page, 40_000);
+
+  step("camera power saving");
+  await mon.page.goto(base);
+  await cam.page.waitForSelector('[data-testid="standby"]:not([hidden])', { timeout: 20_000 });
+  const camOff = await cam.page.$eval(".preview", (v) => v.srcObject === null);
+  check(camOff, "no monitor: the camera stops the capture");
+  await shot(cam.page, "13-camera-standby");
+  const t1 = Date.now();
+  await mon.page.goto(`${base}/monitor`);
+  await waitLive(mon.page, 40_000);
+  check(true, `a monitor connects: the camera starts again, live in ${((Date.now() - t1) / 1000).toFixed(1)} s`);
+  check(await cam.page.$eval('[data-testid="standby"]', (e) => e.hidden), "the camera left the power saving mode");
 
   step("unpair from the monitor");
   await mon.page.click('[data-testid="more"]');
